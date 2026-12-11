@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Villas de Polanco — Lotes</title>
+<meta name="claude:search" content="Interactive lot map of Villas de Polanco, a residential subdivision in Intipucá, La Unión, El Salvador. Tap any lot to see its area, frontage, street and distances to the entrance and green areas. Each residential lot can be viewed in 3D with one of three illustrative house designs. Available in Spanish and English.">
+<meta name="description" content="Plano interactivo de lotes de Villas de Polanco, Intipucá, La Unión.">
+<meta name="color-scheme" content="light dark">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600&family=Hanken+Grotesk:wght@400;500;600;700&display=swap">
+<link rel="stylesheet" href="css/app.css">
+<script type="module" src="js/app.js"></script>
+</head>
+<body>
+<div class="app" data-app>
+  <svg id="map" class="map" tabindex="0" role="img" aria-label="Plano de lotes de Villas de Polanco"></svg>
+  <p id="loading" class="loading" data-i18n="loading">Cargando el plano…</p>
+
+  <header id="panel" class="panel">
+    <div class="brand-row">
+      <div class="brand">
+        <svg class="brand__mark" viewBox="0 0 40 40" aria-hidden="true">
+          <circle class="brand__sun" cx="20" cy="19" r="8.5"/>
+          <path class="brand__sea" d="M4 24.5h32"/>
+          <path class="brand__wave" d="M7 29.5c3 0 3-1.6 6-1.6s3 1.6 6 1.6 3-1.6 6-1.6 3 1.6 6 1.6"/>
+          <path class="brand__wave" d="M11 34c2.2 0 2.2-1.2 4.5-1.2s2.3 1.2 4.5 1.2 2.3-1.2 4.5-1.2 2.3 1.2 4.5 1.2"/>
+        </svg>
+        <div class="brand__text">
+          <h1 class="brand__name">Villas de Polanco</h1>
+          <p class="brand__place" data-i18n="tagline">Intipucá, La Unión, El Salvador</p>
+        </div>
+      </div>
+      <div class="lang" role="group" data-i18n-aria="langLabel" aria-label="Idioma">
+        <button type="button" data-lang="es" aria-pressed="true" lang="es">ES</button>
+        <button type="button" data-lang="en" aria-pressed="false" lang="en">EN</button>
+      </div>
+    </div>
+    <p id="stats" class="stats"></p>
+    <form id="search" class="search" role="search" autocomplete="off">
+      <label class="sr-only" for="q" data-i18n="searchLabel">Buscar lote</label>
+      <svg class="search__icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6"/><path d="m15 15 5 5"/></svg>
+      <input id="q" type="search" inputmode="text" enterkeyhint="search" spellcheck="false" autocapitalize="characters"
+             data-i18n-ph="searchPlaceholder" placeholder="Buscar lote (ej. A-12)"
+             role="combobox" aria-autocomplete="list" aria-controls="results" aria-expanded="false">
+      <ul id="results" class="results" role="listbox" hidden></ul>
+    </form>
+    <dl id="legend" class="legend" data-i18n-aria="legendTitle" aria-label="Leyenda">
+      <div><dt class="sw sw--lot"></dt><dd data-i18n="legendAvailable">Lote disponible</dd></div>
+      <div><dt class="sw sw--com"></dt><dd data-i18n="legendCommercial">Lote comercial</dd></div>
+      <div><dt class="sw sw--green"></dt><dd data-i18n="legendGreen">Área verde</dd></div>
+      <div><dt class="sw sw--zone"></dt><dd data-i18n="legendProtection">Zona de protección</dd></div>
+    </dl>
+  </header>
+
+  <div class="mapmeta" aria-hidden="true">
+    <div id="north" class="north" title="N">
+      <svg viewBox="0 0 32 32"><path class="north__a" d="M16 4 22 24 16 20 10 24Z"/><path class="north__b" d="M16 4 16 20 10 24Z"/></svg>
+      <span>N</span>
+    </div>
+    <div id="scalebar" class="scalebar"><span class="scalebar__bar"></span><span id="scalebar-label" class="scalebar__label">100 m</span></div>
+  </div>
+
+  <div class="zoom" role="group">
+    <button id="zoom-in" type="button" class="icon-btn" data-i18n-aria="zoomIn" aria-label="Acercar"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+    <button id="zoom-out" type="button" class="icon-btn" data-i18n-aria="zoomOut" aria-label="Alejar"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg></button>
+    <button id="zoom-reset" type="button" class="icon-btn" data-i18n-aria="zoomReset" aria-label="Ver todo el plano"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
+  </div>
+
+  <section id="card" class="card" aria-labelledby="card-title" hidden>
+    <div class="card__grip" aria-hidden="true"></div>
+    <button id="card-close" type="button" class="icon-btn card__close" data-i18n-aria="close" aria-label="Cerrar">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+    </button>
+    <div id="card-body" class="card__body"></div>
+  </section>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+</div>
+</body>
+</html>

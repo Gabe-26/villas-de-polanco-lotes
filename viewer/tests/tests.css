@@ -1,0 +1,6 @@
+body { font: 15px/1.5 system-ui, sans-serif; margin: 1.5rem; }
+#summary { font-weight: 700; font-size: 1.25rem; }
+#summary.pass, li.pass { color: #1d6b3a; }
+#summary.fail, li.fail { color: #a3261b; }
+ul { list-style: none; padding: 0; }
+li { padding: 2px 0; }
