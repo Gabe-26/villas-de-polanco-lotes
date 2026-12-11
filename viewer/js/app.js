@@ -1,8 +1,8 @@
 // Entry: wires the map, lot card, search, hash routing and language toggle.
 import { CONFIG } from "./config.js";
-import { t, setLang, getLang } from "./i18n.js";
+import { t, setLang, getLang, fmtArea } from "./i18n.js";
 import { createMap } from "./map.js";
-import { parseHash, lotHash, frontageFrame, distToPolygon, dist } from "./geo.js";
+import { parseHash, lotHash, distToPolygon, dist, lotDims, streetShapes } from "./geo.js";
 
 export function findLot(site, id) {
   if (!site || !id) return null;
@@ -47,7 +47,6 @@ export function searchLots(site, query, limit = 8) {
 // ---------------------------------------------------------------------------
 
 const $ = (sel, root = document) => root.querySelector(sel);
-const fmt2 = (v) => v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const fmt1 = (v) => v.toLocaleString("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 const round10 = (d) => Math.max(10, Math.round(d / 10) * 10);
 
@@ -114,15 +113,15 @@ const state = { site: null, map: null, lot: null, entrance: null };
 
 function lotFacts(lot) {
   const site = state.site;
-  const frame = frontageFrame(lot);
+  const dims = lotDims(lot, streetShapes(site, lot.frontage.street));
   let green = null, gd = Infinity;
   for (const g of site.green) {
     const d = distToPolygon(lot.centroid, g.polygon);
     if (d < gd) { gd = d; green = g; }
   }
   return {
-    width: frame.width,
-    depth: frame.depth,
+    frontage: dims.frontage,
+    depth: dims.depth,
     entrance: state.entrance ? round10(dist(lot.centroid, state.entrance)) : null,
     green, greenDist: round10(gd),
   };
@@ -148,11 +147,15 @@ export function renderCard(lot) {
         h("h2", { id: "card-title", class: "card__title" }, title),
         h("p", { class: "card__sub" }, h("span", {}, sub), h("span", { class: "pill" }, t("statusAvailable")))),
       h("p", { class: "card__area" },
-        h("span", { class: "sr-only" }, t("areaLabel") + ": "),
-        h("span", { class: "card__area-num" }, fmt2(lot.area_m2)),
-        h("span", { class: "card__area-unit" }, "m²"))),
+        h("span", { class: "card__area-num" }, fmtArea(lot.area_m2, getLang())),
+        h("span", { class: "card__area-unit" }, "m²"),
+        h("span", { class: "card__area-caption" }, t("areaCaption")))),
     h("dl", { class: "facts" },
-      fact(t("dimsLabel"), t("dimsValue", { w: fmt1(f.width), d: fmt1(f.depth) })),
+      f.frontage > 0
+        ? (f.depth !== null
+          ? fact(t("dimsLabel"), t("dimsValue", { w: fmt1(f.frontage), d: fmt1(f.depth) }))
+          : fact(t("frontLabel"), t("frontValue", { w: fmt1(f.frontage) })))
+        : null,
       fact(t("streetLabel"), lot.frontage.street),
       f.entrance !== null ? fact(t("entranceLabel"), t("metres", { d: f.entrance })) : null,
       f.green ? fact(t("greenLabel"), t("metres", { d: f.greenDist }), h("small", {}, greenName(f.green))) : null),
@@ -271,7 +274,7 @@ function renderResults(q) {
         h("button", { type: "button", class: "result", "data-id": lot.id },
           h("span", { class: "result__code" }, lot.kind === "commercial" ? `L-${lot.number}` : `${lot.block}-${lot.number}`),
           h("span", { class: "result__label" }, resultLabel(lot)),
-          h("span", { class: "result__area" }, `${fmt2(lot.area_m2)} m²`))));
+          h("span", { class: "result__area" }, `${fmtArea(lot.area_m2, getLang())} m²`))));
     }
   }
   list.hidden = false;

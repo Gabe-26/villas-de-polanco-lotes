@@ -1,5 +1,5 @@
 import { test, assert, eq } from "./harness.js";
-import { STRINGS, t, setLang, getLang } from "../js/i18n.js";
+import { STRINGS, t, setLang, getLang, fmtArea } from "../js/i18n.js";
 
 test("i18n parity: same key set in es and en, no empty strings", () => {
   const es = Object.keys(STRINGS.es).sort();
@@ -33,4 +33,19 @@ test("t() interpolates and follows setLang", () => {
   setLang("xx");
   eq(getLang(), "en", "unknown language is ignored");
   setLang(prev);
+});
+
+test("fmtArea shows whole m² (601.30 → 601, 18042.29 → 18,042) in es and en", () => {
+  for (const lang of ["es", "en"]) {
+    eq(fmtArea(601.30, lang), "601", lang);
+    eq(fmtArea(18042.29, lang), "18,042", lang);
+    eq(fmtArea(599.66, lang), "600", lang);
+    assert(!/[.]/.test(fmtArea(2530.85, lang)), "no decimals");
+  }
+});
+
+test("area caption exists in both languages", () => {
+  setLang("es"); eq(t("areaCaption"), "Área según plano de distribución");
+  setLang("en"); eq(t("areaCaption"), "Area per subdivision plan");
+  setLang("es");
 });

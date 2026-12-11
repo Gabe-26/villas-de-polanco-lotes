@@ -100,6 +100,69 @@ export function toWorld(frame, [x, y]) {
   ];
 }
 
+/** The street polygon plus its cul-de-sac polygons, for the named street. */
+export function streetShapes(site, name) {
+  const s = site.streets.find((x) => x.name === name);
+  if (!s) return [];
+  return [s.polygon, ...(s.culdesacs || []).map((c) => c.polygon)];
+}
+
+function nearShapes(p, shapes, tol) {
+  for (const poly of shapes) if (distToPolygon(p, poly) <= tol) return true;
+  return false;
+}
+
+/**
+ * Length of the lot boundary that faces the street: the sum of the lot's edges whose
+ * points all lie within tol metres of the street (or cul-de-sac) polygons, or along the
+ * lot's designated frontage segment (lot.frontage a–b; some street polygons stop short
+ * of the lots at their ends).
+ */
+export function frontageLength(lot, shapes, tol = 0.5) {
+  const P = lot.polygon;
+  const fa = lot.frontage && lot.frontage.a, fb = lot.frontage && lot.frontage.b;
+  const near = (p) => (fa && fb && distToSegment(p, fa, fb) <= tol) || nearShapes(p, shapes, tol);
+  let total = 0;
+  for (let i = 0; i < P.length; i++) {
+    const a = P[i], b = P[(i + 1) % P.length];
+    const L = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    if (L < 1e-6) continue;
+    let ok = true;
+    for (const t of [0.1, 0.3, 0.5, 0.7, 0.9]) {
+      if (!near([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t])) { ok = false; break; }
+    }
+    if (ok) total += L;
+  }
+  return total;
+}
+
+/** Vertices where the boundary turns by at least minTurnDeg (the lot's "main" corners). */
+export function mainCorners(pts, minTurnDeg = 45) {
+  let n = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[(i + pts.length - 1) % pts.length], q = pts[i], r = pts[(i + 1) % pts.length];
+    const a1 = Math.atan2(q[1] - p[1], q[0] - p[0]);
+    const a2 = Math.atan2(r[1] - q[1], r[0] - q[0]);
+    let d = Math.abs(a2 - a1);
+    if (d > Math.PI) d = 2 * Math.PI - d;
+    if ((d * 180) / Math.PI >= minTurnDeg) n++;
+  }
+  return n;
+}
+
+/**
+ * Frontage (street-facing boundary length) and, only for near-rectangular lots, depth.
+ * Near-rectangular: four main corners and area within 3 % of frontage × depth.
+ */
+export function lotDims(lot, shapes) {
+  const frontage = frontageLength(lot, shapes);
+  const depth = frontageFrame(lot).depth;
+  const area = polygonArea(lot.polygon);
+  const rect = frontage > 0 && mainCorners(lot.polygon) === 4 &&
+    Math.abs(area - frontage * depth) <= 0.03 * area;
+  return { frontage, depth: rect ? depth : null };
+}
+
 /**
  * Rasterise a lot in its frame. A cell counts as inside when all four corners are inside
  * the polygon (or on its boundary).

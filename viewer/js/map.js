@@ -1,6 +1,7 @@
 // SVG site plan with pan / pinch / wheel zoom and tap-to-select.
 // Site metres: +x east, +y north. SVG user units are metres with y flipped (svgY = −y).
 import { pointInPolygon, distToSegment, centroid } from "./geo.js";
+import { fmtArea } from "./i18n.js";
 
 const NS = "http://www.w3.org/2000/svg";
 const TAP_SLOP = 6; // px of movement after which a press is a drag, not a tap
@@ -316,7 +317,6 @@ export function createMap(svgEl, site, opts = {}) {
   // Green and social labels.
   const gGreenLbl = el("g", { class: "lbl-green" }, gLabels);
   const greenEls = [];
-  const fmtArea = (a) => a.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   for (const g of site.green) {
     const [x, y] = sv(labelPoint(g.polygon));
     const small = g.area_m2 < 5000 ? " green-name--small" : "";
