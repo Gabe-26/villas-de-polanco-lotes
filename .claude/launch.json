@@ -3,7 +3,7 @@
   "configurations": [
     {
       "name": "viewer",
-      "runtimeExecutable": "C:/Users/zgta/AppData/Local/Python/bin/python",
+      "runtimeExecutable": "python",
       "runtimeArgs": ["-m", "http.server", "8765", "--directory", "viewer"],
       "port": 8765
     }
