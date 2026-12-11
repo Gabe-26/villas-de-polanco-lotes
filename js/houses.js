@@ -5,29 +5,41 @@ import { frontageFrame, insideGrid } from "./geo.js";
 export const SETBACKS = { front: 5.0, side: 1.5, rear: 3.0 };
 
 /**
- * footprint.w runs along the street, footprint.d into the lot. Built areas:
- * - Brisa: 10.0 × 8.5 = 85 m², one storey.
- * - Ceiba: L inside a 15.0 × 12.0 box minus a 5.0 × 8.0 front notch (carport) = 140 m².
- * - Pacífico: ground floor 12.0 × 10.0 = 120 m² + upper floor 12.0 × 7.5 = 90 m² → 210 m².
+ * footprint: the whole plan that must sit inside the setbacks (w along the street, d into
+ * the lot), including the porch, corredor and carport. area_m2: ENCLOSED built area;
+ * porches, the corredor, carports and terraces are covered or open and not counted.
+ * enclosed: the enclosed rectangles per floor, [x0, z0, x1, z1] in footprint metres
+ * (x from the front-left corner along the street, z into the lot); they sum to area_m2.
+ * - Brisa: 10 × 8.5 = 85 m² enclosed behind a 10 × 2 porch → footprint 10 × 10.5.
+ * - Ceiba: L of 10 × 11 + 5 × 6 = 140 m²; 10 × 2.4 corredor in front, 5 × 7.4 carport in
+ *   the front-left notch, all under one hip roof → footprint 15 × 13.4.
+ * - Pacífico: 10 × 12 = 120 m² ground + 10 × 9 = 90 m² upper = 210 m²; a separate 5 × 6
+ *   carport on its left → footprint 15 × 12.
  * All fit the 17 × 22 m buildable area of a 20 × 30 m lot.
  */
 export const DESIGNS = [
   {
     id: "brisa", name: "Brisa", area_m2: 85, beds: 2, baths: 1, parking: 1, storeys: 1,
-    footprint: { w: 10.0, d: 8.5 },
+    footprint: { w: 10.0, d: 10.5 },
+    enclosed: [[[0, 2, 10, 10.5]]],
+    porch: { w: 10.0, d: 2.0 },
     roof: "gable",
   },
   {
     id: "ceiba", name: "Ceiba", area_m2: 140, beds: 3, baths: 2, parking: 2, storeys: 1,
-    footprint: { w: 15.0, d: 12.0 },
-    // The L: the bounding footprint minus a notch at the front-left corner, used as the carport.
-    notch: { w: 5.0, d: 8.0, corner: "front-left" },
+    footprint: { w: 15.0, d: 13.4 },
+    enclosed: [[[5, 2.4, 15, 13.4], [0, 7.4, 5, 13.4]]],
+    // carport in the front-left notch; corredor along the front of the main block
+    notch: { w: 5.0, d: 7.4, corner: "front-left" },
+    corredor: { w: 10.0, d: 2.4 },
     roof: "hip",
   },
   {
     id: "pacifico", name: "Pacífico", area_m2: 210, beds: 4, baths: 3.5, parking: 2, storeys: 2,
-    footprint: { w: 12.0, d: 10.0 },
-    floors: [{ w: 12.0, d: 10.0, area_m2: 120 }, { w: 12.0, d: 7.5, area_m2: 90 }],
+    footprint: { w: 15.0, d: 12.0 },
+    enclosed: [[[5, 0, 15, 12]], [[5, 0, 15, 9]]],
+    floors: [{ w: 10.0, d: 12.0, area_m2: 120 }, { w: 10.0, d: 9.0, area_m2: 90 }],
+    carport: { w: 5.0, d: 6.0, side: "left" },
     roof: "flat",
   },
 ];

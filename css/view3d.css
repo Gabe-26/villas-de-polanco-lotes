@@ -10,6 +10,8 @@
   --dusk: #d9774a;
 }
 .v3d:focus { outline: none; }
+/* while 3D is open the map beneath is inert (view3d.js) and need not paint */
+.in-3d .app > :not(#toast) { visibility: hidden; }
 .toast { z-index: 30; }
 
 .v3d__stage { position: absolute; inset: 0; }
@@ -68,6 +70,25 @@
 .v3d__chip .icon { width: 18px; height: 18px; }
 .v3d__chip[aria-pressed="true"] { background: var(--ink); color: var(--panel-solid); border-color: var(--ink); }
 .v3d__chip:disabled { opacity: 0.45; cursor: default; }
+
+/* plan floor switch (two-storey designs in "Ver distribución") */
+.v3d__floors {
+  position: absolute; z-index: 2;
+  top: calc(env(safe-area-inset-top, 0px) + 84px); right: 12px;
+  display: flex; gap: 3px; padding: 3px;
+  border-radius: 13px;
+  background: var(--panel);
+  box-shadow: var(--shadow);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+}
+.v3d__floor {
+  min-height: 40px; padding: 0 12px;
+  border: 0; border-radius: 10px;
+  background: transparent; color: var(--ink-soft);
+  font-weight: 600; font-size: 0.8125rem;
+}
+.v3d__floor[aria-pressed="true"] { background: var(--ink); color: var(--panel-solid); }
 
 /* ------------------------------------------------------------- dock */
 
@@ -194,7 +215,9 @@
   background: var(--land);
   text-align: center;
 }
-.v3d.is-loading .v3d__loader { display: grid; }
+.v3d.is-loading .v3d__loader, .v3d.is-lost .v3d__loader { display: grid; }
+.v3d.is-lost .v3d__loader { background: rgb(220 202 166 / 0.92); }
+.v3d.is-lost .v3d__progress { display: none; }
 .v3d__progress {
   width: min(260px, 70vw); height: 4px;
   border-radius: 4px;
@@ -226,6 +249,7 @@
 
 @media (min-width: 700px) {
   .v3d__bar { top: 16px; left: 16px; right: auto; width: 360px; padding: 8px; }
+  .v3d__floors { top: 16px; right: 16px; }
   .v3d__dock {
     left: 16px; right: auto; top: 100px; bottom: auto;
     width: 360px; max-height: calc(100dvh - 116px); overflow: auto;

@@ -14,6 +14,7 @@ import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { DESIGNS, fitDesign, buildHouse, disposeHouse, materialKit, POOL_DEPTH } from "./houses.js";
 import { sunPosition, frontageFrame, toLocal, toWorld, centroid } from "./geo.js";
 import { makeTextures } from "./textures.js";
+import { webglAvailable } from "./webgl.js";
 import {
   ENV_MATS, buildEnvironment, buildGarden, makeSky, paintSky, skyPalette, frameMatrix, rectInside, disposeTree,
 } from "./scene-env.js";
@@ -21,14 +22,6 @@ import {
 const DEG = Math.PI / 180;
 const BASE_Y = 0.15; // top of the lot's lawn slab
 
-function webglAvailable() {
-  try {
-    const c = document.createElement("canvas");
-    return !!(c.getContext("webgl2") || c.getContext("webgl"));
-  } catch {
-    return false;
-  }
-}
 
 const easeInOut = (k) => (k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2);
 const easeOut = (k) => 1 - Math.pow(1 - k, 3);
@@ -43,7 +36,7 @@ export function createScene(container, site, opts = {}) {
   const noop = () => {};
   const stub = {
     supported: false, open: () => null, setDesign: noop, setHour: noop, setView: noop,
-    setCutaway: noop, setInsets: noop, relabel: noop, close: noop, dispose: noop, debug: null,
+    setCutaway: noop, setFloor: noop, setInsets: noop, relabel: noop, close: noop, dispose: noop, debug: null,
   };
   if (opts.webgl === false || !webglAvailable()) return stub;
 
@@ -70,7 +63,28 @@ export function createScene(container, site, opts = {}) {
   canvas.className = "v3d-canvas";
   canvas.setAttribute("role", "img");
   container.append(canvas);
-  canvas.addEventListener("webglcontextlost", (e) => e.preventDefault());
+  // Context loss (GPU reset, too many contexts): stop drawing and tell the overlay; on
+  // restore, rebuild the same lot, design, view and plan state.
+  let lost = false;
+  canvas.addEventListener("webglcontextlost", (e) => {
+    e.preventDefault();
+    lost = true;
+    if (raf) cancelAnimationFrame(raf);
+    raf = 0;
+    if (opts.onContextLost) opts.onContextLost();
+  });
+  canvas.addEventListener("webglcontextrestored", () => {
+    lost = false;
+    if (S.lot) {
+      const keep = { lot: S.lot, design: S.design, view: S.view, cutaway: S.cutaway, floor: S.floor, pose: currentPose() };
+      open(keep.lot, keep.design, { fly: false, cutaway: keep.cutaway, floor: keep.floor });
+      S.view = keep.view;
+      setPose(keep.pose);
+      controls.update();
+      kick();
+    }
+    if (opts.onContextRestored) opts.onContextRestored();
+  });
 
   const labelLayer = document.createElement("div");
   labelLayer.className = "v3d-labels";
@@ -102,7 +116,7 @@ export function createScene(container, site, opts = {}) {
   // ---------------------------------------------------------------- state
   const S = {
     lot: null, frame: null, fits: null, design: null, hour: opts.hour ?? 15.5,
-    view: "orbit", cutaway: false, insets: { top: 0, right: 0, bottom: 0, left: 0 },
+    view: "orbit", cutaway: false, floor: 0, insets: { top: 0, right: 0, bottom: 0, left: 0 },
     tex: null, kit: null, env: null, sky: null, envRT: null,
     holder: null, house: null, garden: null, labels: [],
     centre: [0, 0], houseCentre: [0, 0], sunDir: new THREE.Vector3(0, 1, 0),
@@ -112,7 +126,7 @@ export function createScene(container, site, opts = {}) {
 
   // ---------------------------------------------------------------- loop
   function kick() {
-    if (!raf && alive && S.lot) raf = requestAnimationFrame(tick);
+    if (!raf && alive && S.lot && !lost) raf = requestAnimationFrame(tick);
   }
   function tick(now) {
     raf = 0;
@@ -323,7 +337,7 @@ export function createScene(container, site, opts = {}) {
     const d = DESIGNS.find((x) => x.id === id);
     S.design = id;
     const rs = id === "pacifico" ? rearSpace(fit, d) : 0;
-    const house = buildHouse(THREE, id, { kit: S.kit, cutaway: S.cutaway, rearSpace: rs });
+    const house = buildHouse(THREE, id, { kit: S.kit, cutaway: S.cutaway, floor: S.floor, rearSpace: rs });
     const holder = new THREE.Group();
     holder.name = "house-holder";
     holder.matrixAutoUpdate = false;
@@ -339,16 +353,19 @@ export function createScene(container, site, opts = {}) {
       offset: fit.offset, w: d.footprint.w, d: d.footprint.d, site: house.userData.site, extraDepth,
     });
     scene.add(S.garden.group);
-    // room labels (ground floor) for "Ver distribución"
+    // room labels for "Ver distribución", one set per floor
+    const fy = house.userData.floorY;
     for (const r of house.userData.rooms) {
       const el = document.createElement("span");
       el.className = "v3d-label";
       el.textContent = label(r.name_key);
       el.dataset.key = r.name_key;
+      el.dataset.floor = String(r.floor);
       labelLayer.append(el);
-      S.labels.push({ el, at: new THREE.Vector3(r.at[0], 0.6, r.at[1]) });
+      S.labels.push({ el, floor: r.floor, at: new THREE.Vector3(r.at[0], fy[r.floor] ?? fy[0], r.at[1]) });
     }
     labelLayer.classList.toggle("is-on", S.cutaway);
+    syncLayers(false);
     applySun();
     if (grow && animate) {
       house.scale.set(1, 0.02, 1);
@@ -364,7 +381,9 @@ export function createScene(container, site, opts = {}) {
     if (!S.cutaway || !S.house || !S.labels.length) return;
     const [w, h] = size();
     S.house.updateMatrixWorld();
+    const f = planFloor();
     for (const L of S.labels) {
+      if (L.floor !== f) { L.el.style.visibility = "hidden"; continue; }
       _v.copy(L.at).applyMatrix4(S.house.matrixWorld).project(camera);
       const vis = _v.z < 1 && Math.abs(_v.x) < 1.1 && Math.abs(_v.y) < 1.1;
       L.el.style.visibility = vis ? "" : "hidden";
@@ -373,12 +392,24 @@ export function createScene(container, site, opts = {}) {
   }
 
   // ---------------------------------------------------------------- cutaway
-  let fadeAnim = null;
-  function fadeParts(show) {
-    if (fadeAnim) { anims.delete(fadeAnim); fadeAnim = null; }
+  /** Floor shown in plan view: 0 ground, 1 upper (only for two-storey designs). */
+  function planFloor() {
+    const n = S.house ? S.house.userData.floors : 1;
+    return Math.min(S.floor, n - 1);
+  }
+  /** Roof shows outside plan view; the upper floor shows outside plan view or on its plan. */
+  function syncLayers(anim = true) {
     if (!S.house) return;
-    const parts = [...S.house.userData.roofParts, ...S.house.userData.upperParts];
+    fadeLayer("roof", S.house.userData.roofParts, !S.cutaway, anim);
+    fadeLayer("upper", S.house.userData.upperParts, !S.cutaway || planFloor() === 1, anim);
+  }
+  const fadeAnims = {};
+  function fadeLayer(name, parts, show, anim) {
+    if (fadeAnims[name]) { anims.delete(fadeAnims[name]); fadeAnims[name] = null; }
+    if (!parts.length) return;
     const mats = [...new Set(parts.map((m) => m.material))];
+    const settled = mats.every((m) => m.opacity === (show ? (m.userData.base ?? m.opacity) : 0)) && parts.every((p) => p.visible === show);
+    if (settled) return;
     for (const m of mats) {
       if (m.userData.base === undefined) m.userData.base = m.opacity;
       m.transparent = true;
@@ -394,21 +425,23 @@ export function createScene(container, site, opts = {}) {
       }
       if (!show) for (const p of parts) p.visible = false;
     };
-    if (!animate) { finish(); kick(); return; }
-    fadeAnim = run(380, (k) => { mats.forEach((m, i) => { m.opacity = m.userData.base * (from[i] + (to - from[i]) * k); }); }, {
-      ease: easeOut, done: () => { fadeAnim = null; finish(); },
+    if (!animate || !anim) { finish(); kick(); return; }
+    fadeAnims[name] = run(380, (k) => { mats.forEach((m, i) => { m.opacity = m.userData.base * (from[i] + (to - from[i]) * k); }); }, {
+      ease: easeOut, done: () => { fadeAnims[name] = null; finish(); },
     });
   }
 
   // ---------------------------------------------------------------- public API
-  function open(lot, designId) {
+  function open(lot, designId, { fly = true, cutaway = false, floor = 0 } = {}) {
     close();
     S.lot = lot;
     S.frame = frontageFrame(lot);
     S.centre = lot.centroid || centroid(lot.polygon);
     S.houseCentre = S.centre;
     S.fits = Object.fromEntries(DESIGNS.map((d) => [d.id, fitDesign(lot, d)]));
-    S.cutaway = false;
+    S.cutaway = cutaway;
+    S.floor = floor;
+    labelLayer.classList.toggle("is-on", cutaway);
     S.view = "orbit";
     S.tex = makeTextures(THREE, { anisotropy: Math.min(8, renderer.capabilities.getMaxAnisotropy()) });
     S.kit = materialKit(THREE, S.tex, ENV_MATS);
@@ -425,7 +458,7 @@ export function createScene(container, site, opts = {}) {
     place(chosen, { grow: false });
     applyView(viewFov("orbit"));
     const end = pose("orbit");
-    if (animate) {
+    if (animate && fly) {
       setPose({ target: end.target.clone(), radius: 210, phi: 0.02, theta: 0, fov: end.fov });
       flyTo(end, 1600);
     } else {
@@ -469,16 +502,25 @@ export function createScene(container, site, opts = {}) {
     if (on === S.cutaway) return;
     S.cutaway = on;
     labelLayer.classList.toggle("is-on", on);
-    fadeParts(!on);
+    syncLayers();
     if (on && S.lot) {
       // look down into the rooms
       const p = currentPose();
-      if (p.phi > 50 * DEG || S.view === "street") {
+      const flying = [...anims].some((a) => a.camera);
+      if (flying || p.phi > 50 * DEG || S.view === "street") {
         const o = pose("orbit");
         flyTo({ ...o, phi: 34 * DEG, radius: o.radius * 0.95 }, 900);
         S.view = "orbit";
       }
     }
+    kick();
+  }
+
+  /** Plan floor for "Ver distribución": 0 = planta baja, 1 = planta alta. */
+  function setFloor(f) {
+    S.floor = f === 1 ? 1 : 0;
+    if (!S.lot) return;
+    syncLayers();
     kick();
   }
 
@@ -521,8 +563,9 @@ export function createScene(container, site, opts = {}) {
   return {
     supported: true,
     canvas,
-    open, setDesign, setHour, setView, setCutaway, setInsets, relabel, close, dispose,
+    open, setDesign, setHour, setView, setCutaway, setFloor, setInsets, relabel, close, dispose,
     get design() { return S.design; },
+    get floors() { return S.house ? S.house.userData.floors : 1; },
     get view() { return S.view; },
     debug: {
       THREE, renderer, scene, camera, controls,

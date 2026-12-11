@@ -110,9 +110,8 @@ function enter3D(lot) {
 
 function close3D() {
   if (history.state && history.state.v3d) { history.back(); return; } // hashchange closes it
-  if (state.view3d) state.view3d.exit();
+  if (state.view3d) state.view3d.exit(); // returns focus to "Ver en 3D"
   if (state.lot) setHash(lotHash(state.lot));
-  $("#card")?.querySelector('[data-action="3d"]')?.focus({ preventScroll: true });
 }
 
 function markNo3D() {
@@ -293,8 +292,6 @@ function handleHash() {
   if (want3D) {
     if (state.no3d || !webglAvailable()) markNo3D();
     else enter3D(lot);
-  } else if (in3D) {
-    requestAnimationFrame(() => $("#card")?.querySelector('[data-action="3d"]')?.focus({ preventScroll: true }));
   }
 }
 
