@@ -1,0 +1,6 @@
+{
+  "street_labels": [
+    {"name": "Calle Zona Comercial", "at": [-100.0, -178.0],
+     "note": "the parking street between L-18..L-22 and L-24..L-28 has no name text inside the site; its name is the title of section C-C"}
+  ]
+}

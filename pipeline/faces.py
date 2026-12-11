@@ -8,8 +8,6 @@ keeping it on the left).
 """
 import math
 
-Seg = tuple  # ((x1, y1), (x2, y2))
-
 
 # ------------------------------------------------------------ polygons
 
@@ -99,8 +97,7 @@ def clean(poly, tol=1e-6, collinear_tol=0.01):
                 changed = True
                 continue
             keep.append(b)
-        # remove one point at a time per pass when spikes are found so that
-        # the base of a spike is re-examined with its new neighbours
+        # repeat until stable: removing a spike tip exposes its base (A, A)
         pts = keep
     return pts
 
