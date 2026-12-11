@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>3D scene checks</title>
+<link rel="stylesheet" href="tests.css">
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+} }
+</script>
+<style>
+  #stage { position: relative; width: 480px; height: 320px; margin: 12px 0; background: #ddd; }
+  #app { width: 390px; height: 700px; border: 1px solid #ccc; }
+  #notes { font: 13px/1.4 ui-monospace, monospace; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<h1>3D scene checks</h1>
+<p id="summary">Running…</p>
+<ul id="results"></ul>
+<pre id="notes"></pre>
+<div id="stage"></div>
+<iframe id="app" title="app under test"></iframe>
+<script type="module" src="scene.check.js"></script>
+</body>
+</html>

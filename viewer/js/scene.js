@@ -1,0 +1,541 @@
+// 3D lot scene: one WebGL canvas showing the chosen lot, its street and neighbours, and
+// one of the three illustrative houses.
+//
+// COORDINATES. Site data is in metres with +x = east (E) and +y = true north (N)
+// (site.meta.north_deg = 0). three.js world: x = E, y = up, z = −N. So north is −z, and a
+// sun at azimuth a (degrees clockwise from true north) and elevation e shines from
+//   dir = (sin a · cos e,  sin e,  −cos a · cos e).
+// Houses are built in a lot-frame (x along the street, z into the lot; see
+// houses-build.js) and placed with scene-env.frameMatrix.
+//
+// Rendering is on demand: the loop runs only while the camera moves or something animates.
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { DESIGNS, fitDesign, buildHouse, disposeHouse, materialKit, POOL_DEPTH } from "./houses.js";
+import { sunPosition, frontageFrame, toLocal, toWorld, centroid } from "./geo.js";
+import { makeTextures } from "./textures.js";
+import {
+  ENV_MATS, buildEnvironment, buildGarden, makeSky, paintSky, skyPalette, frameMatrix, rectInside, disposeTree,
+} from "./scene-env.js";
+
+const DEG = Math.PI / 180;
+const BASE_Y = 0.15; // top of the lot's lawn slab
+
+function webglAvailable() {
+  try {
+    const c = document.createElement("canvas");
+    return !!(c.getContext("webgl2") || c.getContext("webgl"));
+  } catch {
+    return false;
+  }
+}
+
+const easeInOut = (k) => (k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2);
+const easeOut = (k) => 1 - Math.pow(1 - k, 3);
+
+/**
+ * createScene(container, site, opts) → {supported, open, setDesign, setHour, setView,
+ * setCutaway, setInsets, relabel, close, dispose, debug}.
+ * opts: webgl:false forces the unsupported path; animate:false skips camera flights;
+ * label(key) translates room names; onChange() is called after design/view changes.
+ */
+export function createScene(container, site, opts = {}) {
+  const noop = () => {};
+  const stub = {
+    supported: false, open: () => null, setDesign: noop, setHour: noop, setView: noop,
+    setCutaway: noop, setInsets: noop, relabel: noop, close: noop, dispose: noop, debug: null,
+  };
+  if (opts.webgl === false || !webglAvailable()) return stub;
+
+  let renderer;
+  try {
+    renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
+  } catch {
+    return stub;
+  }
+  const mobile = window.matchMedia("(max-width: 700px)").matches;
+  const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const animate = opts.animate ?? !reduced;
+  const label = opts.label || ((k) => k);
+  const lat = site.meta.lat ?? 13.2;
+  const north = site.meta.north_deg || 0;
+
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.0;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  const canvas = renderer.domElement;
+  canvas.className = "v3d-canvas";
+  canvas.setAttribute("role", "img");
+  container.append(canvas);
+  canvas.addEventListener("webglcontextlost", (e) => e.preventDefault());
+
+  const labelLayer = document.createElement("div");
+  labelLayer.className = "v3d-labels";
+  labelLayer.setAttribute("aria-hidden", "true");
+  container.append(labelLayer);
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(40, 1, 0.3, 4000);
+  const controls = new OrbitControls(camera, canvas);
+  controls.enableDamping = true;
+  controls.dampingFactor = 0.09;
+  controls.screenSpacePanning = false;
+  controls.maxPolarAngle = Math.PI / 2 - 0.012;
+  controls.minDistance = 3;
+  controls.maxDistance = 260;
+  controls.zoomToCursor = false;
+
+  const hemi = new THREE.HemisphereLight(0xcfe0ec, 0xa8946c, 0.6);
+  const sun = new THREE.DirectionalLight(0xffffff, 3);
+  sun.castShadow = true;
+  const sm = mobile ? 1024 : 2048;
+  sun.shadow.mapSize.set(sm, sm);
+  Object.assign(sun.shadow.camera, { left: -34, right: 34, top: 34, bottom: -34, near: 1, far: 400 });
+  sun.shadow.bias = -0.0004;
+  sun.shadow.normalBias = 0.035;
+  scene.add(hemi, sun, sun.target);
+  scene.fog = new THREE.Fog(0xe2e6e1, 70, 480);
+
+  // ---------------------------------------------------------------- state
+  const S = {
+    lot: null, frame: null, fits: null, design: null, hour: opts.hour ?? 15.5,
+    view: "orbit", cutaway: false, insets: { top: 0, right: 0, bottom: 0, left: 0 },
+    tex: null, kit: null, env: null, sky: null, envRT: null,
+    holder: null, house: null, garden: null, labels: [],
+    centre: [0, 0], houseCentre: [0, 0], sunDir: new THREE.Vector3(0, 1, 0),
+  };
+  const anims = new Set();
+  let raf = 0, alive = true, baseFov = 38;
+
+  // ---------------------------------------------------------------- loop
+  function kick() {
+    if (!raf && alive && S.lot) raf = requestAnimationFrame(tick);
+  }
+  function tick(now) {
+    raf = 0;
+    let busy = false;
+    for (const a of [...anims]) {
+      if (a.t0 === undefined) a.t0 = now;
+      const k = Math.min(1, (now - a.t0) / a.dur);
+      a.fn(a.ease ? a.ease(k) : k);
+      if (k >= 1) { anims.delete(a); if (a.done) a.done(); } else busy = true;
+    }
+    const moved = controls.enabled ? controls.update() : false;
+    renderNow();
+    if (busy || moved || anims.size) kick();
+  }
+  function renderNow() {
+    renderer.render(scene, camera);
+    updateLabels();
+  }
+  function run(dur, fn, { ease = easeInOut, done } = {}) {
+    const a = { dur: Math.max(1, dur), fn, ease, done };
+    anims.add(a);
+    kick();
+    return a;
+  }
+
+  controls.addEventListener("change", () => {
+    // keep the target near the lot and above ground
+    const t = controls.target;
+    const c = new THREE.Vector2(S.centre[0], -S.centre[1]);
+    const d = new THREE.Vector2(t.x, t.z).sub(c);
+    if (d.length() > 45) { d.setLength(45); t.x = c.x + d.x; t.z = c.y + d.y; }
+    t.y = Math.min(8, Math.max(0, t.y));
+    kick();
+  });
+  controls.addEventListener("start", () => { for (const a of [...anims]) if (a.camera) anims.delete(a); kick(); });
+
+  // ---------------------------------------------------------------- sizing
+  function size() {
+    const w = Math.max(1, container.clientWidth), h = Math.max(1, container.clientHeight);
+    return [w, h];
+  }
+  function visibleAspect() {
+    const [Wd, Hd] = size();
+    const { top: T, right: R, bottom: B, left: L } = S.insets;
+    return Math.max(1, Wd - L - R) / Math.max(1, Hd - T - B);
+  }
+  /** Vertical field of view (degrees) of the visible band for a view. */
+  function viewFov(view) {
+    const portrait = visibleAspect() < 0.85;
+    return view === "street" ? (portrait ? 64 : 54) : portrait ? 50 : 38;
+  }
+  function applyView(fov = null) {
+    const [Wd, Hd] = size();
+    const { top: T, right: R, bottom: B, left: L } = S.insets;
+    const vh = Math.max(1, Hd - T - B);
+    if (fov !== null) baseFov = fov;
+    const cx = (L + Wd - R) / 2, cy = (T + Hd - B) / 2;
+    const fullW = 2 * Math.max(cx, Wd - cx), fullH = 2 * Math.max(cy, Hd - cy);
+    camera.aspect = fullW / fullH;
+    // keep the visible band's vertical field of view at baseFov
+    camera.fov = (2 * Math.atan(Math.tan((baseFov * DEG) / 2) * (fullH / vh))) / DEG;
+    camera.setViewOffset(fullW, fullH, fullW / 2 - cx, fullH / 2 - cy, Wd, Hd);
+    camera.updateProjectionMatrix();
+  }
+  function resize() {
+    const [w, h] = size();
+    renderer.setSize(w, h);
+    applyView(viewFov(S.view));
+    if (S.lot) renderNow();
+  }
+  const ro = new ResizeObserver(resize);
+  ro.observe(container);
+  resize();
+
+  // ---------------------------------------------------------------- sun & sky
+  function applySun() {
+    const { az, el } = sunPosition(lat, S.hour);
+    const b = (az - north) * DEG, e = Math.max(el, 2.5) * DEG;
+    S.sunDir.set(Math.sin(b) * Math.cos(e), Math.sin(e), -Math.cos(b) * Math.cos(e));
+    const pal = skyPalette(THREE, el);
+    sun.color.copy(pal.sun);
+    sun.intensity = pal.sunI;
+    hemi.color.copy(pal.hemiSky);
+    hemi.groundColor.copy(pal.hemiGround);
+    hemi.intensity = 0.32 + 0.2 * Math.min(1, Math.max(0, el / 45));
+    scene.fog.color.copy(pal.horizon);
+    const c = new THREE.Vector3(S.centre[0], 0, -S.centre[1]);
+    sun.target.position.copy(c);
+    sun.position.copy(c).addScaledVector(S.sunDir, 160);
+    sun.target.updateMatrixWorld();
+    if (S.sky) paintSky(S.sky, pal, S.sunDir);
+  }
+
+  function buildEnvMap() {
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    const envScene = new THREE.Scene();
+    const groundMat = new THREE.MeshBasicMaterial({ color: 0x8c8660 });
+    const ground = new THREE.Mesh(new THREE.CircleGeometry(1400, 24).rotateX(-Math.PI / 2), groundMat);
+    ground.position.y = -1;
+    const sky = S.sky;
+    const skyParent = sky.parent;
+    envScene.add(sky, ground);
+    sky.position.set(0, 0, 0);
+    const rt = pmrem.fromScene(envScene, 0.035, 0.1, 3000);
+    envScene.remove(sky, ground);
+    if (skyParent) skyParent.add(sky);
+    ground.geometry.dispose(); groundMat.dispose(); pmrem.dispose();
+    return rt;
+  }
+
+  // ---------------------------------------------------------------- camera poses
+  function fitDistance(radius, fovDeg) {
+    const v = fovDeg * DEG, hz = 2 * Math.atan(Math.tan(v / 2) * visibleAspect());
+    return radius / Math.sin(Math.min(v, hz) / 2);
+  }
+  function streetTheta() {
+    const [ix, iy] = S.frame.inward;
+    return Math.atan2(-ix, iy); // three.js Spherical theta of the street-side direction
+  }
+  function pose(view) {
+    const f = S.frame, hc = S.houseCentre;
+    const fit = S.design && S.fits[S.design];
+    const d = fit && fit.ok ? DESIGNS.find((x) => x.id === S.design) : null;
+    if (view === "aerial") {
+      const r = 0.5 * Math.max(f.width, Math.min(f.depth, 48)) + 12;
+      const fov = viewFov("aerial");
+      return { target: new THREE.Vector3(S.centre[0], 0, -S.centre[1]), radius: fitDistance(r, fov), phi: 0.16, theta: streetTheta(), fov };
+    }
+    if (view === "street") {
+      const sw = S.env ? S.env.streetWidth : 11;
+      const hx = fit && fit.ok ? fit.offset[0] + d.footprint.w / 2 : f.width / 2;
+      const hy = fit && fit.ok ? fit.offset[1] : 6;
+      const eye = toWorld(f, [hx - 4.5, -(sw - 0.8)]);
+      const look = toWorld(f, [hx, hy + 2]);
+      const target = new THREE.Vector3(look[0], 1.65, -look[1]);
+      const off = new THREE.Vector3(eye[0], 1.65, -eye[1]).sub(target);
+      const sph = new THREE.Spherical().setFromVector3(off);
+      return { target, radius: sph.radius, phi: Math.min(sph.phi, controls.maxPolarAngle), theta: sph.theta, fov: viewFov("street") };
+    }
+    const size2 = d ? Math.hypot(d.footprint.w + 10, d.footprint.d + 12) : Math.hypot(Math.min(f.width, 30), Math.min(f.depth, 36));
+    const r = Math.min(23, Math.max(11.5, size2 * 0.43));
+    const fov = viewFov("orbit");
+    return { target: new THREE.Vector3(hc[0], d ? 2.2 : 0.5, -hc[1]), radius: fitDistance(r, fov), phi: 63 * DEG, theta: streetTheta() + 0.58, fov };
+  }
+  function currentPose() {
+    const off = camera.position.clone().sub(controls.target);
+    const s = new THREE.Spherical().setFromVector3(off);
+    return { target: controls.target.clone(), radius: s.radius, phi: s.phi, theta: s.theta, fov: baseFov };
+  }
+  function setPose(p) {
+    if (p.fov && Math.abs(p.fov - baseFov) > 1e-3) applyView(p.fov);
+    controls.target.copy(p.target);
+    camera.position.setFromSpherical(new THREE.Spherical(p.radius, p.phi, p.theta)).add(p.target);
+    camera.lookAt(p.target);
+  }
+  function flyTo(to, dur) {
+    for (const a of [...anims]) if (a.camera) anims.delete(a);
+    if (!animate || dur <= 0) { setPose(to); controls.update(); kick(); return; }
+    const from = currentPose();
+    let dTheta = to.theta - from.theta;
+    while (dTheta > Math.PI) dTheta -= 2 * Math.PI;
+    while (dTheta < -Math.PI) dTheta += 2 * Math.PI;
+    controls.enabled = false;
+    const a = run(dur, (k) => {
+      setPose({
+        target: from.target.clone().lerp(to.target, k),
+        radius: Math.exp(Math.log(from.radius) + (Math.log(to.radius) - Math.log(from.radius)) * k),
+        phi: from.phi + (to.phi - from.phi) * k,
+        theta: from.theta + dTheta * k,
+        fov: to.fov ? from.fov + (to.fov - from.fov) * k : from.fov,
+      });
+    }, { done: () => { controls.enabled = true; controls.update(); kick(); } });
+    a.camera = true;
+  }
+
+  // ---------------------------------------------------------------- house & garden
+  function clearHouse() {
+    if (S.holder) { disposeHouse(S.house); scene.remove(S.holder); S.holder = null; S.house = null; }
+    if (S.garden) { S.garden.dispose(); S.garden = null; }
+    S.labels = [];
+    labelLayer.replaceChildren();
+  }
+
+  function rearSpace(fit, d) {
+    const local = S.lot.polygon.map((p) => toLocal(S.frame, p));
+    const [ox, oy] = fit.offset, { w, d: dd } = d.footprint;
+    for (const depth of [POOL_DEPTH, 3.2]) {
+      if (rectInside(local, ox - 0.8, oy + dd, ox + w + 0.8, oy + dd + depth + 0.15)) return depth;
+    }
+    return 0;
+  }
+
+  function place(id, { grow = true } = {}) {
+    clearHouse();
+    const fit = id && S.fits[id];
+    if (!fit || !fit.ok) {
+      S.design = null;
+      S.houseCentre = S.centre;
+      S.garden = buildGarden(THREE, S.kit, S.lot, S.frame, null);
+      scene.add(S.garden.group);
+      kick();
+      return null;
+    }
+    const d = DESIGNS.find((x) => x.id === id);
+    S.design = id;
+    const rs = id === "pacifico" ? rearSpace(fit, d) : 0;
+    const house = buildHouse(THREE, id, { kit: S.kit, cutaway: S.cutaway, rearSpace: rs });
+    const holder = new THREE.Group();
+    holder.name = "house-holder";
+    holder.matrixAutoUpdate = false;
+    holder.matrix.copy(frameMatrix(THREE, S.frame, fit.offset[0], fit.offset[1], BASE_Y));
+    holder.add(house);
+    scene.add(holder);
+    holder.updateMatrixWorld(true);
+    S.holder = holder; S.house = house;
+    const c = toWorld(S.frame, [fit.offset[0] + d.footprint.w / 2, fit.offset[1] + d.footprint.d / 2]);
+    S.houseCentre = c;
+    const extraDepth = rs >= POOL_DEPTH ? POOL_DEPTH : rs >= 3.2 ? 2.4 : 0;
+    S.garden = buildGarden(THREE, S.kit, S.lot, S.frame, {
+      offset: fit.offset, w: d.footprint.w, d: d.footprint.d, site: house.userData.site, extraDepth,
+    });
+    scene.add(S.garden.group);
+    // room labels (ground floor) for "Ver distribución"
+    for (const r of house.userData.rooms) {
+      const el = document.createElement("span");
+      el.className = "v3d-label";
+      el.textContent = label(r.name_key);
+      el.dataset.key = r.name_key;
+      labelLayer.append(el);
+      S.labels.push({ el, at: new THREE.Vector3(r.at[0], 0.6, r.at[1]) });
+    }
+    labelLayer.classList.toggle("is-on", S.cutaway);
+    if (grow && animate) {
+      house.scale.set(1, 0.02, 1);
+      run(650, (k) => { house.scale.y = Math.max(0.02, k); }, { ease: easeOut });
+    } else {
+      kick();
+    }
+    return id;
+  }
+
+  const _v = new THREE.Vector3();
+  function updateLabels() {
+    if (!S.cutaway || !S.house || !S.labels.length) return;
+    const [w, h] = size();
+    S.house.updateMatrixWorld();
+    for (const L of S.labels) {
+      _v.copy(L.at).applyMatrix4(S.house.matrixWorld).project(camera);
+      const vis = _v.z < 1 && Math.abs(_v.x) < 1.1 && Math.abs(_v.y) < 1.1;
+      L.el.style.visibility = vis ? "" : "hidden";
+      if (vis) L.el.style.transform = `translate(${((_v.x + 1) / 2) * w}px, ${((1 - _v.y) / 2) * h}px) translate(-50%, -50%)`;
+    }
+  }
+
+  // ---------------------------------------------------------------- cutaway
+  function fadeParts(show) {
+    if (!S.house) return;
+    const parts = [...S.house.userData.roofParts, ...S.house.userData.upperParts];
+    const mats = [...new Set(parts.map((m) => m.material))];
+    for (const m of mats) {
+      if (m.userData.base === undefined) m.userData.base = m.opacity;
+      m.transparent = true;
+      m.needsUpdate = true;
+    }
+    if (show) for (const p of parts) p.visible = true;
+    const from = mats.map((m) => m.opacity / (m.userData.base || 1));
+    const to = show ? 1 : 0;
+    const finish = () => {
+      for (const m of mats) {
+        m.opacity = m.userData.base * to;
+        if (show) { m.transparent = m.userData.base < 1; m.depthWrite = m.userData.base >= 1 ? true : m.depthWrite; m.needsUpdate = true; }
+      }
+      if (!show) for (const p of parts) p.visible = false;
+    };
+    if (!animate) { finish(); kick(); return; }
+    run(380, (k) => { mats.forEach((m, i) => { m.opacity = m.userData.base * (from[i] + (to - from[i]) * k); }); }, { ease: easeOut, done: finish });
+  }
+
+  // ---------------------------------------------------------------- public API
+  function open(lot, designId) {
+    close();
+    S.lot = lot;
+    S.frame = frontageFrame(lot);
+    S.centre = lot.centroid || centroid(lot.polygon);
+    S.fits = Object.fromEntries(DESIGNS.map((d) => [d.id, fitDesign(lot, d)]));
+    S.cutaway = false;
+    S.view = "orbit";
+    S.tex = makeTextures(THREE, { anisotropy: Math.min(8, renderer.capabilities.getMaxAnisotropy()) });
+    S.kit = materialKit(THREE, S.tex, ENV_MATS);
+    S.env = buildEnvironment(THREE, S.kit, site, lot);
+    scene.add(S.env.group);
+    S.sky = makeSky(THREE, S.kit);
+    applySun();
+    S.envRT = buildEnvMap();
+    scene.add(S.sky);
+    S.sky.position.set(S.centre[0], 0, -S.centre[1]);
+    scene.environment = S.envRT.texture;
+    scene.environmentIntensity = 0.42;
+    const chosen = S.fits[designId] && S.fits[designId].ok ? designId : (DESIGNS.find((d) => S.fits[d.id].ok) || {}).id || null;
+    place(chosen, { grow: false });
+    applyView(viewFov("orbit"));
+    const end = pose("orbit");
+    if (animate) {
+      setPose({ target: end.target.clone(), radius: 210, phi: 0.02, theta: 0, fov: end.fov });
+      flyTo(end, 1600);
+    } else {
+      setPose(end);
+      controls.update();
+    }
+    kick();
+    return chosen;
+  }
+
+  function setDesign(id) {
+    if (!S.lot || id === S.design) return S.design;
+    const fit = S.fits[id];
+    if (!fit || !fit.ok) return S.design;
+    const before = S.houseCentre;
+    place(id);
+    if (S.view === "orbit" && (Math.abs(before[0] - S.houseCentre[0]) > 0.5 || Math.abs(before[1] - S.houseCentre[1]) > 0.5)) {
+      const p = currentPose();
+      p.target = pose("orbit").target;
+      flyTo(p, 500);
+    }
+    return S.design;
+  }
+
+  function setHour(h) {
+    S.hour = Math.min(18, Math.max(6, Number(h)));
+    if (!S.lot) return;
+    applySun();
+    kick();
+  }
+
+  function setView(v) {
+    if (!S.lot || !["orbit", "street", "aerial"].includes(v)) return;
+    S.view = v;
+    controls.minDistance = v === "street" ? 1 : 3;
+    flyTo(pose(v), 1100);
+  }
+
+  function setCutaway(on) {
+    on = !!on;
+    if (on === S.cutaway) return;
+    S.cutaway = on;
+    labelLayer.classList.toggle("is-on", on);
+    fadeParts(!on);
+    if (on && S.lot) {
+      // look down into the rooms
+      const p = currentPose();
+      if (p.phi > 50 * DEG || S.view === "street") {
+        const o = pose("orbit");
+        flyTo({ ...o, phi: 34 * DEG, radius: o.radius * 0.95 }, 900);
+        S.view = "orbit";
+      }
+    }
+    kick();
+  }
+
+  function setInsets(ins) {
+    S.insets = { top: 0, right: 0, bottom: 0, left: 0, ...ins };
+    applyView();
+    if (S.lot) renderNow();
+  }
+
+  function relabel() {
+    for (const L of S.labels) L.el.textContent = label(L.el.dataset.key);
+  }
+
+  function close() {
+    if (raf) cancelAnimationFrame(raf);
+    raf = 0;
+    anims.clear();
+    controls.enabled = true;
+    clearHouse();
+    if (S.env) { S.env.dispose(); S.env = null; }
+    if (S.sky) { disposeTree(S.sky); S.sky = null; }
+    if (S.envRT) { S.envRT.dispose(); S.envRT = null; }
+    scene.environment = null;
+    if (S.kit) { S.kit.dispose(); S.kit = null; }
+    if (S.tex) { S.tex.dispose(); S.tex = null; }
+    S.lot = null;
+    renderer.renderLists.dispose();
+  }
+
+  function dispose() {
+    close();
+    alive = false;
+    ro.disconnect();
+    controls.dispose();
+    renderer.dispose();
+    canvas.remove();
+    labelLayer.remove();
+  }
+
+  return {
+    supported: true,
+    canvas,
+    open, setDesign, setHour, setView, setCutaway, setInsets, relabel, close, dispose,
+    get design() { return S.design; },
+    get view() { return S.view; },
+    debug: {
+      THREE, renderer, scene, camera, controls,
+      get house() { return S.house; },
+      get holder() { return S.holder; },
+      get fits() { return S.fits; },
+      renderNow,
+      /** Average frames per second while orbiting continuously for `ms`. */
+      benchmark(ms = 3000) {
+        return new Promise((resolve) => {
+          let frames = 0; const t0 = performance.now();
+          const step = (t) => {
+            frames++;
+            const off = camera.position.clone().sub(controls.target).applyAxisAngle(new THREE.Vector3(0, 1, 0), 0.01);
+            camera.position.copy(controls.target).add(off);
+            camera.lookAt(controls.target);
+            renderNow();
+            if (t - t0 < ms) requestAnimationFrame(step);
+            else resolve({ fps: (frames * 1000) / (t - t0), triangles: renderer.info.render.triangles, calls: renderer.info.render.calls });
+          };
+          requestAnimationFrame(step);
+        });
+      },
+    },
+  };
+}

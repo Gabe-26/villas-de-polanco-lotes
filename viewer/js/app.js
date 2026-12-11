@@ -3,6 +3,7 @@ import { CONFIG } from "./config.js";
 import { t, setLang, getLang, fmtArea } from "./i18n.js";
 import { createMap } from "./map.js";
 import { parseHash, lotHash, distToPolygon, dist, lotDims, streetShapes } from "./geo.js";
+import { createView3D, webglAvailable } from "./view3d.js";
 
 export function findLot(site, id) {
   if (!site || !id) return null;
@@ -80,11 +81,48 @@ function icon(name) {
   return s;
 }
 
-// --- Placeholder actions (Task 5 replaces open3D; Task 6 implements lead + share) ---
+// --- Actions (Task 6 implements lead + share) ---
 
-/** Opens the 3D lot view. Stub until the 3D scene lands. */
-export function open3D(lot) { // eslint-disable-line no-unused-vars
-  toast(t("soon"));
+/**
+ * Opens the 3D lot view. Pushes "#lote-x-n-3d" so browser Back returns to the map with
+ * the card open. Without WebGL the card says so and keeps working.
+ */
+export function open3D(lot) {
+  if (!lot || lot.kind !== "residential") return;
+  if (state.no3d || !webglAvailable()) { markNo3D(); return; }
+  const hash = `${lotHash(lot)}-3d`;
+  if (location.hash !== hash) {
+    try { history.pushState({ v3d: true }, "", hash); } catch { location.hash = hash; return; }
+  }
+  enter3D(lot);
+}
+
+function enter3D(lot) {
+  if (!state.view3d) {
+    state.view3d = createView3D({
+      site: state.site,
+      onRequestClose: close3D,
+      onUnsupported: markNo3D,
+    });
+  }
+  state.view3d.enter(lot);
+}
+
+function close3D() {
+  if (history.state && history.state.v3d) { history.back(); return; } // hashchange closes it
+  if (state.view3d) state.view3d.exit();
+  if (state.lot) setHash(lotHash(state.lot));
+  $("#card")?.querySelector('[data-action="3d"]')?.focus({ preventScroll: true });
+}
+
+function markNo3D() {
+  state.no3d = true;
+  if (state.view3d) state.view3d.exit();
+  if (state.lot) {
+    if (parseHash(location.hash).view) setHash(lotHash(state.lot));
+    renderCard(state.lot);
+  }
+  toast(t("no3d"), 5200);
 }
 
 /** "Me interesa": WhatsApp lead with the lot named. Placeholder. */
@@ -109,7 +147,7 @@ export function toast(msg, ms = 2600) {
   toastTimer = setTimeout(() => el.classList.remove("is-on"), ms);
 }
 
-const state = { site: null, map: null, lot: null, entrance: null };
+const state = { site: null, map: null, lot: null, entrance: null, view3d: null, no3d: false };
 
 function lotFacts(lot) {
   const site = state.site;
@@ -163,9 +201,10 @@ export function renderCard(lot) {
       ? h("p", { class: "note" }, icon("leaf"), h("span", {}, t("protectionNote")))
       : null,
     h("p", { class: "fine" }, t("approxNote")),
-    h("div", { class: `actions${commercial ? " actions--commercial" : ""}` },
-      commercial ? null : h("button", { type: "button", class: "btn btn--primary", "data-action": "3d" }, icon("cube"), h("span", {}, t("btn3d"))),
-      h("button", { type: "button", class: `btn ${commercial ? "btn--primary" : "btn--ink"}`, "data-action": "interest" }, icon("chat"), h("span", {}, t("btnInterest"))),
+    !commercial && state.no3d ? h("p", { class: "note note--no3d", role: "status" }, t("no3d")) : null,
+    h("div", { class: `actions${commercial || state.no3d ? " actions--commercial" : ""}` },
+      commercial || state.no3d ? null : h("button", { type: "button", class: "btn btn--primary", "data-action": "3d" }, icon("cube"), h("span", {}, t("btn3d"))),
+      h("button", { type: "button", class: `btn ${commercial || state.no3d ? "btn--primary" : "btn--ink"}`, "data-action": "interest" }, icon("chat"), h("span", {}, t("btnInterest"))),
       h("button", { type: "button", class: "btn btn--ghost", "data-action": "share" }, icon("share"), h("span", {}, t("btnShare")))),
   ];
   body.replaceChildren(...parts.filter(Boolean));
@@ -202,7 +241,7 @@ function setHash(hash) {
   }
 }
 
-function openLot(lot, { zoom = false } = {}) {
+function openLot(lot, { zoom = false, keepHash = false } = {}) {
   // From the zoomed-out overview, a tap also brings the lot close enough to read.
   if (state.map.scale < 1.45) zoom = true;
   state.lot = lot;
@@ -212,7 +251,7 @@ function openLot(lot, { zoom = false } = {}) {
   const wasHidden = card.hidden;
   card.hidden = false;
   document.body.classList.add("card-open");
-  setHash(lotHash(lot));
+  if (!keepHash) setHash(lotHash(lot));
   requestAnimationFrame(() => {
     updateInsets();
     if (zoom) state.map.focus(lot.id);
@@ -233,19 +272,30 @@ function closeCard() {
 
 function handleHash() {
   const p = parseHash(location.hash);
+  const in3D = state.view3d && state.view3d.isOpen;
   if (p.type !== "lot") {
+    if (in3D) state.view3d.exit();
     if (state.lot) closeCard();
     return;
   }
   const lot = findLot(state.site, p.id);
   if (!lot) {
+    if (in3D) state.view3d.exit();
     if (state.lot) closeCard();
     toast(t("notFound"), 3600);
     setHash("");
     state.map.fitAll();
     return;
   }
-  openLot(lot, { zoom: true });
+  const want3D = p.view === "3d" && lot.kind === "residential";
+  if (!want3D && in3D) state.view3d.exit();
+  if (!state.lot || state.lot.id !== lot.id || !want3D) openLot(lot, { zoom: true, keepHash: want3D });
+  if (want3D) {
+    if (state.no3d || !webglAvailable()) markNo3D();
+    else enter3D(lot);
+  } else if (in3D) {
+    requestAnimationFrame(() => $("#card")?.querySelector('[data-action="3d"]')?.focus({ preventScroll: true }));
+  }
 }
 
 // --- search ---------------------------------------------------------------
@@ -342,6 +392,7 @@ function applyLang() {
   }
   if (state.map) state.map.relabel();
   if (state.lot) renderCard(state.lot);
+  if (state.view3d) state.view3d.relabel();
   const q = $("#q");
   if (q && q.value) renderResults(q.value);
 }
@@ -422,6 +473,7 @@ async function boot() {
     else if (a === "share") onShare(state.lot);
   });
   document.addEventListener("keydown", (e) => {
+    if (state.view3d && state.view3d.isOpen) return;
     if (e.key === "Escape" && state.lot && !$("#search").contains(document.activeElement)) closeCard();
   });
 

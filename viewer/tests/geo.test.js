@@ -66,6 +66,11 @@ test('parseHash("#lote-a-12") → {type:"lot", id:"a-12"}', () => {
   eq(parseHash("#lote-a-12"), { type: "lot", id: "a-12" });
 });
 
+test('parseHash("#lote-a-12-3d") → 3D view of a-12', () => {
+  eq(parseHash("#lote-a-12-3d"), { type: "lot", id: "a-12", view: "3d" });
+  eq(parseHash("#comercial-l-7-3d"), { type: "none", id: null });
+});
+
 test("parseHash commercial and junk", () => {
   eq(parseHash("#comercial-l-7"), { type: "lot", id: "com-7" });
   eq(parseHash("#LOTE-B-3"), { type: "lot", id: "b-3" });

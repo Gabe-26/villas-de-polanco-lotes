@@ -240,13 +240,16 @@ export function sunPosition(latDeg, hour, dayOfYear = 355) {
   return { az: ((az / rad + 180) % 360 + 360) % 360, el: el / rad };
 }
 
-/** "#lote-a-12" → {type:"lot", id:"a-12"}; "#comercial-l-7" → {type:"lot", id:"com-7"}. */
+/**
+ * "#lote-a-12" → {type:"lot", id:"a-12"}; "#lote-a-12-3d" → {type:"lot", id:"a-12", view:"3d"};
+ * "#comercial-l-7" → {type:"lot", id:"com-7"}.
+ */
 export function parseHash(h) {
   let s = String(h || "");
   try { s = decodeURIComponent(s); } catch { /* keep raw */ }
   s = s.trim().toLowerCase().replace(/^#/, "");
-  let m = s.match(/^lote-([a-z])-0*(\d+)$/);
-  if (m) return { type: "lot", id: `${m[1]}-${Number(m[2])}` };
+  let m = s.match(/^lote-([a-z])-0*(\d+)(-3d)?$/);
+  if (m) return m[3] ? { type: "lot", id: `${m[1]}-${Number(m[2])}`, view: "3d" } : { type: "lot", id: `${m[1]}-${Number(m[2])}` };
   m = s.match(/^comercial-l-0*(\d+)$/);
   if (m) return { type: "lot", id: `com-${Number(m[1])}` };
   return { type: "none", id: null };
