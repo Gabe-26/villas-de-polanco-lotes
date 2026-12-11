@@ -28,6 +28,9 @@ export const STRINGS = {
     commercialZone: "Zona comercial",
     statusAvailable: "Disponible",
     areaLabel: "Superficie",
+    areaCaption: "Área según plano de distribución",
+    frontLabel: "Frente",
+    frontValue: "≈ {w} m",
     dimsLabel: "Frente × fondo",
     dimsValue: "≈ {w} × {d} m",
     streetLabel: "Da a",
@@ -76,6 +79,9 @@ export const STRINGS = {
     commercialZone: "Commercial zone",
     statusAvailable: "Available",
     areaLabel: "Area",
+    areaCaption: "Area per subdivision plan",
+    frontLabel: "Frontage",
+    frontValue: "≈ {w} m",
     dimsLabel: "Frontage × depth",
     dimsValue: "≈ {w} × {d} m",
     streetLabel: "Faces",
@@ -99,6 +105,14 @@ export const STRINGS = {
 };
 
 let lang = "es";
+
+/**
+ * Areas as whole square metres with comma thousands, as on the official plan
+ * (601.30 → "601", 18042.29 → "18,042"). Same grouping in Spanish and English.
+ */
+export function fmtArea(m2, l = lang) { // eslint-disable-line no-unused-vars
+  return Math.round(m2).toLocaleString("en-US", { maximumFractionDigits: 0 });
+}
 
 export function setLang(l) {
   if (Object.prototype.hasOwnProperty.call(STRINGS, l)) lang = l;

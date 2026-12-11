@@ -1,7 +1,7 @@
 import { test, assert, eq, near } from "./harness.js";
 import {
   polygonArea, centroid, frontageFrame, largestRectInFrame,
-  sunPosition, parseHash, lotHash,
+  sunPosition, parseHash, lotHash, frontageLength, lotDims, streetShapes,
 } from "../js/geo.js";
 import { findLot, searchLots } from "../js/app.js";
 
@@ -99,4 +99,43 @@ test("searchLots: A-12 first, L-7 finds residential and commercial", async () =>
   const l7 = searchLots(site, "L-7").map((l) => l.id);
   assert(l7[0] === "l-7" && l7.includes("com-7"), JSON.stringify(l7));
   eq(searchLots(site, "zz"), []);
+});
+
+// Street south of the lot: the lot's y = 0 edge is its street boundary.
+const STREET = [[[-30, -11], [60, -11], [60, 0], [-30, 0]]];
+
+test("lotDims: 20×30 rectangle → frente 20, fondo 30", () => {
+  near(frontageLength(rectLot, STREET), 20, 1e-6, "frontage");
+  const d = lotDims(rectLot, STREET);
+  near(d.frontage, 20, 1e-6, "frente");
+  near(d.depth, 30, 1e-6, "fondo");
+});
+
+test("lotDims: trapezoid → frente is its street edge, no fondo", () => {
+  const trap = {
+    id: "t-3", block: "T", number: "3", kind: "residential",
+    polygon: [[0, 0], [10, 0], [25, 30], [-5, 30]], centroid: [7.5, 18],
+    frontage: { street: "Calle Test", a: [0, 0], b: [10, 0] },
+  };
+  const d = lotDims(trap, STREET);
+  near(d.frontage, 10, 1e-6, "frente");
+  eq(d.depth, null, "no fondo on a trapezoid");
+});
+
+test("lotDims on site.json: e-19 frente ≈ 8.8 m; cul-de-sac lots exceed their chord", async () => {
+  const site = await (await fetch("../data/site.json")).json();
+  const dims = (id) => {
+    const lot = findLot(site, id);
+    return { lot, d: lotDims(lot, streetShapes(site, lot.frontage.street)) };
+  };
+  const e19 = dims("e-19");
+  near(e19.d.frontage, 8.8, 0.5, "e-19 frente");
+  for (const id of ["f-14", "b-14"]) {
+    const { lot, d } = dims(id);
+    const chord = Math.hypot(lot.frontage.b[0] - lot.frontage.a[0], lot.frontage.b[1] - lot.frontage.a[1]);
+    assert(d.frontage > chord + 1, `${id} frontage ${d.frontage} vs chord ${chord}`);
+  }
+  // A standard interior lot reads as a rectangle.
+  const a12 = dims("a-12").d;
+  assert(a12.depth !== null && Math.abs(a12.frontage - 20) < 0.6, JSON.stringify(a12));
 });

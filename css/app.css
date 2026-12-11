@@ -471,6 +471,14 @@ button { cursor: pointer; }
 .card__area { margin: 0; text-align: right; white-space: nowrap; line-height: 0.9; }
 .card__area-num { font-family: var(--font-fig); font-weight: 600; font-size: 2.75rem; letter-spacing: -0.01em; }
 .card__area-unit { font-family: var(--font-fig); font-weight: 500; font-size: 1.25rem; margin-left: 3px; color: var(--ink-soft); }
+.card__area-caption {
+  display: block;
+  max-width: 8.5rem;
+  margin-top: 6px; margin-left: auto;
+  font-size: 0.75rem; line-height: 1.25;
+  color: var(--ink-soft);
+  white-space: normal;
+}
 
 .facts {
   display: grid; grid-template-columns: 1fr 1fr; gap: 1px;
@@ -614,6 +622,7 @@ button { cursor: pointer; }
   .card__body { padding: 22px 24px 24px; }
   .card__head { flex-direction: column; align-items: flex-start; gap: 14px; }
   .card__area { text-align: left; }
+  .card__area-caption { margin-left: 0; max-width: none; }
   .card__area-num { font-size: 3.25rem; }
   .card-open .zoom { right: 412px; }
 }
