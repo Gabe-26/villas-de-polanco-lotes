@@ -9,6 +9,7 @@
   --noon: #fbefd3;
   --dusk: #d9774a;
 }
+.v3d:focus { outline: none; }
 .toast { z-index: 30; }
 
 .v3d__stage { position: absolute; inset: 0; }

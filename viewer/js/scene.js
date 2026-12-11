@@ -94,10 +94,10 @@ export function createScene(container, site, opts = {}) {
   const sm = mobile ? 1024 : 2048;
   sun.shadow.mapSize.set(sm, sm);
   Object.assign(sun.shadow.camera, { left: -34, right: 34, top: 34, bottom: -34, near: 1, far: 400 });
-  sun.shadow.bias = -0.0004;
-  sun.shadow.normalBias = 0.035;
+  sun.shadow.bias = -0.0006;
+  sun.shadow.normalBias = 0.045;
   scene.add(hemi, sun, sun.target);
-  scene.fog = new THREE.Fog(0xe2e6e1, 70, 480);
+  scene.fog = new THREE.Fog(0xe2e6e1, 60, 680);
 
   // ---------------------------------------------------------------- state
   const S = {
@@ -199,7 +199,9 @@ export function createScene(container, site, opts = {}) {
     hemi.groundColor.copy(pal.hemiGround);
     hemi.intensity = 0.32 + 0.2 * Math.min(1, Math.max(0, el / 45));
     scene.fog.color.copy(pal.horizon);
-    const c = new THREE.Vector3(S.centre[0], 0, -S.centre[1]);
+    // the shadow frustum (±34 m) follows the house, which can sit far from a big lot's centroid
+    const hc = S.houseCentre || S.centre;
+    const c = new THREE.Vector3(hc[0], 0, -hc[1]);
     sun.target.position.copy(c);
     sun.position.copy(c).addScaledVector(S.sunDir, 160);
     sun.target.updateMatrixWorld();
@@ -270,6 +272,7 @@ export function createScene(container, site, opts = {}) {
   }
   function flyTo(to, dur) {
     for (const a of [...anims]) if (a.camera) anims.delete(a);
+    controls.enabled = true; // a cancelled flight never ran its done()
     if (!animate || dur <= 0) { setPose(to); controls.update(); kick(); return; }
     const from = currentPose();
     let dTheta = to.theta - from.theta;
@@ -313,6 +316,7 @@ export function createScene(container, site, opts = {}) {
       S.houseCentre = S.centre;
       S.garden = buildGarden(THREE, S.kit, S.lot, S.frame, null);
       scene.add(S.garden.group);
+      applySun();
       kick();
       return null;
     }
@@ -345,6 +349,7 @@ export function createScene(container, site, opts = {}) {
       S.labels.push({ el, at: new THREE.Vector3(r.at[0], 0.6, r.at[1]) });
     }
     labelLayer.classList.toggle("is-on", S.cutaway);
+    applySun();
     if (grow && animate) {
       house.scale.set(1, 0.02, 1);
       run(650, (k) => { house.scale.y = Math.max(0.02, k); }, { ease: easeOut });
@@ -368,7 +373,9 @@ export function createScene(container, site, opts = {}) {
   }
 
   // ---------------------------------------------------------------- cutaway
+  let fadeAnim = null;
   function fadeParts(show) {
+    if (fadeAnim) { anims.delete(fadeAnim); fadeAnim = null; }
     if (!S.house) return;
     const parts = [...S.house.userData.roofParts, ...S.house.userData.upperParts];
     const mats = [...new Set(parts.map((m) => m.material))];
@@ -388,7 +395,9 @@ export function createScene(container, site, opts = {}) {
       if (!show) for (const p of parts) p.visible = false;
     };
     if (!animate) { finish(); kick(); return; }
-    run(380, (k) => { mats.forEach((m, i) => { m.opacity = m.userData.base * (from[i] + (to - from[i]) * k); }); }, { ease: easeOut, done: finish });
+    fadeAnim = run(380, (k) => { mats.forEach((m, i) => { m.opacity = m.userData.base * (from[i] + (to - from[i]) * k); }); }, {
+      ease: easeOut, done: () => { fadeAnim = null; finish(); },
+    });
   }
 
   // ---------------------------------------------------------------- public API
@@ -397,6 +406,7 @@ export function createScene(container, site, opts = {}) {
     S.lot = lot;
     S.frame = frontageFrame(lot);
     S.centre = lot.centroid || centroid(lot.polygon);
+    S.houseCentre = S.centre;
     S.fits = Object.fromEntries(DESIGNS.map((d) => [d.id, fitDesign(lot, d)]));
     S.cutaway = false;
     S.view = "orbit";

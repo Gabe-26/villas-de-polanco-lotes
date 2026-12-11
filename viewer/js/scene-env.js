@@ -6,7 +6,7 @@ import { fitDesign } from "./houses.js";
 import { Builder, polyGeo, mergeGeometries } from "./houses-build.js";
 
 export const ENV_MATS = {
-  field: { color: 0xf4efd9, map: "field", roughness: 1 },
+  field: { color: 0xf2f0e2, map: "field", roughness: 1 },
   lawn: { color: 0xffffff, map: "lawn", roughness: 0.95 },
   lawnLot: { color: 0xe9ecc9, map: "field", roughness: 1 },
   park: { color: 0xcfdcae, map: "lawn", roughness: 1 },
@@ -278,7 +278,6 @@ export function buildEnvironment(THREE, kit, site, lot) {
   const C = centroid(lot.polygon);
   const R = 170; // detail radius (m); beyond it fog and the plain ground take over
   const near = (poly, r = R) => bboxDist(C, poly) < r;
-  const instGeos = [];
 
   // ground
   const ground = new THREE.CircleGeometry(950, 48);
@@ -287,7 +286,7 @@ export function buildEnvironment(THREE, kit, site, lot) {
   const gu = ground.attributes.uv, gp = ground.attributes.position;
   for (let i = 0; i < gu.count; i++) gu.setXY(i, gp.getX(i), -gp.getZ(i));
   const gm = new THREE.Mesh(ground, kit.get("field"));
-  gm.receiveShadow = true; gm.name = "ground";
+  gm.receiveShadow = false; gm.name = "ground"; // lots, streets and gardens take the shadows
   group.add(gm);
 
   // distant low hills (fade into the fog)
@@ -324,6 +323,10 @@ export function buildEnvironment(THREE, kit, site, lot) {
   const mine = new THREE.Mesh(shapeGeo(THREE, lot.polygon, 0, 0.15), kit.get("lawn"));
   mine.receiveShadow = true; mine.name = "lot";
   group.add(mine);
+  const kerb = [];
+  outline(THREE, lot.polygon, 0.156, kerb, 0.22);
+  const kerbMesh = meshFrom(THREE, kit, kerb, "kerb");
+  if (kerbMesh) group.add(kerbMesh);
 
   // streets
   const st = streets(THREE, kit, site, C, R + 60);
@@ -378,7 +381,7 @@ export function buildEnvironment(THREE, kit, site, lot) {
     group,
     centre: C,
     streetWidth: fr ? fr.s.width : 11,
-    dispose() { disposeTree(group); instGeos.length = 0; },
+    dispose() { disposeTree(group); },
   };
 }
 
@@ -398,11 +401,12 @@ function outline(THREE, poly, y, out, w = 0.14) {
 }
 
 function hills(THREE, kit, C) {
-  const segs = 96, rings = 5, r0 = 300, r1 = 760;
+  // A low ring of hills well inside the fog: soft silhouettes on the horizon, never terrain.
+  const segs = 120, rings = 8, r0 = 520, r1 = 940;
   const pos = [], col = [];
   const h = (a, t) => {
     const n = Math.sin(a * 3 + 1.3) * 0.5 + Math.sin(a * 7 + 0.4) * 0.3 + Math.sin(a * 13 + 2.1) * 0.2;
-    return Math.max(0, (18 + 34 * (0.5 + 0.5 * n)) * Math.sin(Math.PI * t) * (a > 3.5 && a < 5.9 ? 1.4 : 0.7));
+    return Math.max(0, (14 + 30 * (0.5 + 0.5 * n)) * Math.pow(Math.sin(Math.PI * t), 1.5) * (a > 3.5 && a < 5.9 ? 1.3 : 0.8));
   };
   const pt = (i, j) => {
     const a = (i / segs) * Math.PI * 2, t = j / rings, r = r0 + (r1 - r0) * t;
@@ -414,7 +418,7 @@ function hills(THREE, kit, C) {
       for (const p of [a, c, b, a, d, c]) {
         pos.push(...p);
         const v = 0.25 + Math.min(1, p[1] / 50) * 0.15;
-        const cc = new THREE.Color().setRGB(0.48 - v * 0.2, 0.52 - v * 0.15, 0.38 - v * 0.15, THREE.SRGBColorSpace);
+        const cc = new THREE.Color().setRGB(0.56 - v * 0.2, 0.6 - v * 0.15, 0.5 - v * 0.12, THREE.SRGBColorSpace);
         col.push(cc.r, cc.g, cc.b);
       }
     }
