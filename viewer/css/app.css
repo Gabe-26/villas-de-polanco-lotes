@@ -10,7 +10,7 @@
   /* Ink and surfaces */
   --ink: light-dark(#0f3a45, #e4efec);
   --ink-soft: light-dark(#4b6a70, #a6bdbb);
-  --ink-faint: light-dark(#7d9396, #7f9895);
+  --ink-faint: light-dark(#5f7679, #93aaa7);
   --panel: light-dark(rgb(255 253 248 / 0.94), rgb(16 39 45 / 0.94));
   --panel-solid: light-dark(#fffdf8, #10272d);
   --line: light-dark(rgb(15 58 69 / 0.12), rgb(228 239 236 / 0.14));
