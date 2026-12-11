@@ -110,7 +110,7 @@ export function createView3D({ site, onRequestClose, onUnsupported }) {
   const retry = h("button", { type: "button", class: "btn btn--primary v3d__retry", hidden: true });
   const loader = h("div", { class: "v3d__loader" },
     h("div", { class: "v3d__progress" }, progress), loadText, retry);
-  const root = h("section", { id: "v3d", class: "v3d", hidden: true, "aria-labelledby": "v3d-title" },
+  const root = h("section", { id: "v3d", class: "v3d", hidden: true, "aria-labelledby": "v3d-title", tabindex: "-1" },
     stage, bar, dock, hint, loader);
   document.querySelector(".app").append(root);
 
@@ -237,7 +237,7 @@ export function createView3D({ site, onRequestClose, onUnsupported }) {
     document.body.classList.add("in-3d");
     relabel();
     syncControls();
-    back.focus({ preventScroll: true });
+    root.focus({ preventScroll: true }); // announces the lot; Tab reaches "Volver al plano" first
     let s = null;
     try {
       s = await load();
@@ -248,7 +248,7 @@ export function createView3D({ site, onRequestClose, onUnsupported }) {
     }
     if (!s) { exit(); onUnsupported(); return false; }
     // let the loader paint "Preparando la escena…" before the synchronous scene build
-    if (root.classList.contains("is-loading")) await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 30)));
+    if (root.classList.contains("is-loading")) await new Promise((r) => setTimeout(r, 60));
     if (lot !== theLot || root.hidden) return false; // closed or switched meanwhile
     root.classList.remove("is-loading");
     updateInsets();

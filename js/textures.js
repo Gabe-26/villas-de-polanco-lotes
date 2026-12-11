@@ -60,18 +60,18 @@ function lawn(n = 256) {
 function field(n = 256) {
   // Dry tropical pasture: olive-tan with green patches.
   const [c, g] = canvas(n); const r = rng(23);
-  g.fillStyle = "#c4bd8a"; g.fillRect(0, 0, n, n);
+  g.fillStyle = "#cfcca6"; g.fillRect(0, 0, n, n);
   for (let i = 0; i < 140; i++) {
     const x = r() * n, y = r() * n, rad = 6 + r() * 22;
     const green = r() < 0.55;
     wrapDraw(n, (dx, dy) => {
       const gr = g.createRadialGradient(x + dx, y + dy, 0, x + dx, y + dy, rad);
-      const col = green ? hsl(68 + r() * 14, 26, 52, 0.1) : hsl(44, 34, 74, 0.1);
+      const col = green ? hsl(74 + r() * 14, 24, 56, 0.14) : hsl(46, 30, 80, 0.12);
       gr.addColorStop(0, col); gr.addColorStop(1, "rgba(0,0,0,0)");
       g.fillStyle = gr; g.fillRect(x + dx - rad, y + dy - rad, rad * 2, rad * 2);
     });
   }
-  speckle(g, n, r, 5200, (r) => hsl(50 + r() * 34, 24 + r() * 14, 50 + r() * 22, 0.28), [0.6, 1.4]);
+  speckle(g, n, r, 5200, (r) => hsl(56 + r() * 34, 20 + r() * 12, 56 + r() * 20, 0.22), [0.6, 1.4]);
   return c;
 }
 
