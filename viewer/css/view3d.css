@@ -275,3 +275,30 @@
 @media (prefers-reduced-motion: reduce) {
   .v3d__hint { display: none; }
 }
+
+/* ------------------------------------------- this design on this lot, lead */
+
+.v3d__stats { display: grid; gap: 6px; }
+.v3d__stats-title { margin: 0; font-size: 0.8125rem; font-weight: 600; color: var(--ink-soft); }
+.v3d__stats-list {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1px;
+  margin: 0;
+  background: var(--line);
+  border-block: 1px solid var(--line);
+}
+.v3d__stat { min-width: 0; padding: 7px 10px 7px 0; background: var(--panel-solid); }
+.v3d__stat:nth-child(even) { padding-left: 12px; }
+.v3d__stat dt { font-size: 0.75rem; color: var(--ink-soft); line-height: 1.25; }
+.v3d__stat dd { margin: 1px 0 0; font-weight: 600; font-size: 0.9375rem; line-height: 1.25; overflow-wrap: anywhere; }
+
+.v3d__cta { display: grid; }
+.v3d__cta:empty { display: none; }
+
+@media (max-width: 699.98px) {
+  /* the chosen card already shows the built area and rooms */
+  .v3d__stats-title { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .v3d__stat.is-dup { display: none; }
+  .v3d__stats-list { grid-template-columns: repeat(3, minmax(0, 1fr)); border: 0; background: none; gap: 8px; }
+  .v3d__stat, .v3d__stat:nth-child(even) { padding: 0; }
+  .v3d__stat + .v3d__stat:not(.is-dup) { padding-left: 0; }
+}

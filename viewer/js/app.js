@@ -4,6 +4,7 @@ import { t, setLang, getLang, fmtArea } from "./i18n.js";
 import { createMap } from "./map.js";
 import { parseHash, lotHash, distToPolygon, dist, lotDims, streetShapes } from "./geo.js";
 import { createView3D, webglAvailable } from "./view3d.js";
+import { leadText, leadUrl } from "./lead.js";
 
 export function findLot(site, id) {
   if (!site || !id) return null;
@@ -103,6 +104,8 @@ function enter3D(lot) {
       site: state.site,
       onRequestClose: close3D,
       onUnsupported: markNo3D,
+      onInterest,
+      interestControl,
     });
   }
   state.view3d.enter(lot);
@@ -124,14 +127,103 @@ function markNo3D() {
   toast(t("no3d"), 5200);
 }
 
-/** "Me interesa": WhatsApp lead with the lot named. Placeholder. */
-export function onInterest(lot) { // eslint-disable-line no-unused-vars
-  toast(t("soon"));
+/**
+ * "Me interesa". With CONFIG.whatsapp set, the button is a plain wa.me link and this is
+ * not called. Without it, a small dialog shows the ready message to copy and send; it
+ * never claims anything was sent.
+ */
+export function onInterest(lot, designId = null) {
+  if (!lot) return;
+  openCopyDialog("lead", leadText(lot, designId, getLang()));
 }
 
-/** "Compartir": copies the lot's deep link. Placeholder. */
-export function onShare(lot) { // eslint-disable-line no-unused-vars
-  toast(t("soon"));
+/** "Compartir": copies the lot's deep link (the map card, not the 3D view). */
+export async function onShare(lot) {
+  if (!lot) return;
+  const url = shareUrl(lot);
+  if (await copyText(url)) toast(t("linkCopied"));
+  else openCopyDialog("share", url, { failed: true });
+}
+
+export function shareUrl(lot) {
+  return location.origin + location.pathname + lotHash(lot);
+}
+
+/** Clipboard write; call it straight from the click so the user activation still holds. */
+async function copyText(text) {
+  try {
+    if (!navigator.clipboard || !navigator.clipboard.writeText) return false;
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Attributes for a "Me interesa" control: a link to wa.me when the number is configured,
+ * otherwise a button handled by onInterest.
+ */
+export function interestControl(lot, designId, cls) {
+  const href = leadUrl(lot, designId, getLang());
+  const kids = [icon("chat"), h("span", {}, t("btnInterest"))];
+  return href
+    ? h("a", { class: cls, href, target: "_blank", rel: "noopener", "data-action": "interest" }, ...kids)
+    : h("button", { type: "button", class: cls, "data-action": "interest", "aria-haspopup": "dialog" }, ...kids);
+}
+
+let dialog = null;
+function copyDialog() {
+  if (dialog) return dialog;
+  const title = h("h2", { class: "sheet__title", id: "sheet-title" });
+  const lead = h("p", { class: "sheet__lead", id: "sheet-lead" });
+  const text = h("textarea", { class: "sheet__text", readonly: true, rows: "3", spellcheck: "false", "aria-labelledby": "sheet-title", "aria-describedby": "sheet-lead" });
+  const status = h("p", { class: "sheet__status", role: "status" });
+  const copy = h("button", { type: "button", class: "btn btn--primary sheet__copy", autofocus: true }, h("span", {}));
+  const close = h("button", { type: "button", class: "btn btn--ghost sheet__close" }, h("span", {}));
+  const x = h("button", { type: "button", class: "icon-btn sheet__x" }, icon("close"));
+  const el = h("dialog", { class: "sheet", "aria-labelledby": "sheet-title" },
+    x, title, lead, text, status, h("div", { class: "sheet__actions" }, copy, close));
+  document.body.append(el);
+  const selectAll = () => {
+    text.focus({ preventScroll: true });
+    text.setSelectionRange(0, text.value.length);
+  };
+  copy.addEventListener("click", async () => {
+    const ok = await copyText(text.value);
+    status.textContent = ok ? t(el.dataset.mode === "share" ? "linkCopied" : "leadCopied") : t("copyManual");
+    status.classList.toggle("is-ok", ok);
+    if (!ok) selectAll();
+  });
+  close.addEventListener("click", () => el.close());
+  x.addEventListener("click", () => el.close());
+  // a tap on the backdrop closes it
+  el.addEventListener("click", (e) => { if (e.target === el) el.close(); });
+  dialog = { el, title, lead, text, status, copy, close, x, selectAll };
+  return dialog;
+}
+
+function labelDialog() {
+  if (!dialog) return;
+  const { el, title, lead, copy, close, x } = dialog;
+  const share = el.dataset.mode === "share";
+  title.textContent = t(share ? "shareTitle" : "leadTitle");
+  lead.textContent = t(share ? "shareLead" : "leadLead");
+  copy.firstChild.textContent = t(share ? "copyLink" : "copyLead");
+  close.firstChild.textContent = t("close");
+  x.setAttribute("aria-label", t("close"));
+}
+
+function openCopyDialog(mode, value, { failed = false } = {}) {
+  const d = copyDialog();
+  d.el.dataset.mode = mode;
+  labelDialog();
+  d.text.rows = mode === "share" ? 2 : 3;
+  d.text.value = value;
+  d.status.textContent = failed ? t("copyManual") : "";
+  d.status.classList.remove("is-ok");
+  if (!d.el.open) d.el.showModal();
+  if (failed) d.selectAll();
 }
 
 // ---------------------------------------------------------------------------
@@ -203,7 +295,7 @@ export function renderCard(lot) {
     !commercial && state.no3d ? h("p", { class: "note note--no3d", role: "status" }, t("no3d")) : null,
     h("div", { class: `actions${commercial || state.no3d ? " actions--commercial" : ""}` },
       commercial || state.no3d ? null : h("button", { type: "button", class: "btn btn--primary", "data-action": "3d" }, icon("cube"), h("span", {}, t("btn3d"))),
-      h("button", { type: "button", class: `btn ${commercial || state.no3d ? "btn--primary" : "btn--ink"}`, "data-action": "interest" }, icon("chat"), h("span", {}, t("btnInterest"))),
+      interestControl(lot, null, `btn ${commercial || state.no3d ? "btn--primary" : "btn--ink"}`),
       h("button", { type: "button", class: "btn btn--ghost", "data-action": "share" }, icon("share"), h("span", {}, t("btnShare")))),
   ];
   body.replaceChildren(...parts.filter(Boolean));
@@ -390,6 +482,7 @@ function applyLang() {
   if (state.map) state.map.relabel();
   if (state.lot) renderCard(state.lot);
   if (state.view3d) state.view3d.relabel();
+  labelDialog();
   const q = $("#q");
   if (q && q.value) renderResults(q.value);
 }
@@ -463,7 +556,7 @@ async function boot() {
   $("#card-close").addEventListener("click", closeCard);
   $("#card").addEventListener("click", (e) => {
     const b = e.target.closest("[data-action]");
-    if (!b || !state.lot) return;
+    if (!b || !state.lot || b.tagName === "A") return; // wa.me links just open
     const a = b.getAttribute("data-action");
     if (a === "3d") open3D(state.lot);
     else if (a === "interest") onInterest(state.lot);
@@ -471,6 +564,7 @@ async function boot() {
   });
   document.addEventListener("keydown", (e) => {
     if (state.view3d && state.view3d.isOpen) return;
+    if (dialog && dialog.el.open) return; // Escape closes the dialog, not the card
     if (e.key === "Escape" && state.lot && !$("#search").contains(document.activeElement)) closeCard();
   });
 
