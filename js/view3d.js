@@ -1,7 +1,7 @@
 // 3D overlay: loads Three.js on first use (with real download progress), hosts the scene
 // and its controls (design switcher, sun slider, views, layout toggle, disclaimer).
-import { t, getLang } from "./i18n.js";
-import { DESIGNS, fitDesign } from "./houses.js";
+import { t, getLang, fmtArea } from "./i18n.js";
+import { DESIGNS, fitDesign, designStats } from "./houses.js";
 import { CONFIG } from "./config.js";
 import { webglAvailable } from "./webgl.js";
 
@@ -71,7 +71,7 @@ function hourText(x) {
  * onRequestClose: the user asked to go back to the map (the app updates routing).
  * onUnsupported: WebGL is missing; the app shows the friendly message.
  */
-export function createView3D({ site, onRequestClose, onUnsupported }) {
+export function createView3D({ site, onRequestClose, onUnsupported, onInterest, interestControl }) {
   let scene = null, loading = null, lot = null, design = null, hour = DEFAULT_HOUR, view = "orbit", cutaway = false;
   let floor = 0, returnFocus = null;
   let fits = {};
@@ -97,7 +97,12 @@ export function createView3D({ site, onRequestClose, onUnsupported }) {
       svg("0 0 24 24", ICON[v], "icon"), h("span", {}))]));
   const views = h("div", { class: "v3d__views", role: "group" }, ...Object.values(viewBtns));
   const disclaimer = h("p", { class: "v3d__disclaimer" });
-  const dock = h("div", { class: "v3d__dock" }, designs, nofit, sunRow, views, disclaimer);
+  // facts for the chosen design on THIS lot, and the lead naming lot + design
+  const statsTitle = h("h3", { class: "v3d__stats-title", id: "v3d-stats-title" });
+  const statsList = h("dl", { class: "v3d__stats-list" });
+  const stats = h("section", { class: "v3d__stats", "aria-labelledby": "v3d-stats-title", hidden: true }, statsTitle, statsList);
+  const cta = h("div", { class: "v3d__cta" });
+  const dock = h("div", { class: "v3d__dock" }, designs, nofit, stats, sunRow, views, cta, disclaimer);
   const hint = h("p", { class: "v3d__hint", "aria-hidden": "true" });
   const progress = h("span", { class: "v3d__bar-fill" });
   const loadText = h("p", { class: "v3d__load-text", role: "status" });
@@ -163,6 +168,31 @@ export function createView3D({ site, onRequestClose, onUnsupported }) {
       designs.append(card);
     }
     nofit.hidden = DESIGNS.some((d) => fits[d.id] && fits[d.id].ok);
+    renderStats();
+    renderCta();
+  }
+
+  function renderStats() {
+    const d = design && DESIGNS.find((x) => x.id === design);
+    stats.hidden = !d;
+    if (!d) { statsList.replaceChildren(); return; }
+    const s = designStats(lot, d);
+    const pct = `${Number.isInteger(s.coveragePct) ? s.coveragePct : s.coveragePct.toFixed(1)}${getLang() === "es" ? " %" : "%"}`;
+    // built area and rooms repeat the chosen card; on phones only the rest is shown
+    const item = (dt, dd, dup) => h("div", { class: `v3d__stat${dup ? " is-dup" : ""}` }, h("dt", {}, dt), h("dd", {}, dd));
+    statsTitle.textContent = t("statsTitle", { design: d.name });
+    statsList.replaceChildren(
+      item(t("statLot"), `${fmtArea(lot.area_m2)} m²`, true),
+      item(t("statBuilt"), `${fmtArea(s.built)} m²`, true),
+      item(t("statRooms"), `${bedsText(s.beds)} · ${bathsText(s.baths)}`, true),
+      item(t("statParking"), t(s.parking === 1 ? "parking1" : "parkingN", { n: s.parking })),
+      item(t("statCoverage"), pct),
+      item(t("statGarden"), `${fmtArea(s.garden)} m²`));
+  }
+
+  function renderCta() {
+    if (!interestControl || !lot) { cta.replaceChildren(); return; }
+    cta.replaceChildren(interestControl(lot, design, "btn btn--primary v3d__interest"));
   }
 
   function syncControls() {
@@ -308,6 +338,10 @@ export function createView3D({ site, onRequestClose, onUnsupported }) {
 
   // ------------------------------------------------------------------ events
   back.addEventListener("click", () => onRequestClose());
+  cta.addEventListener("click", (e) => {
+    const b = e.target.closest("button[data-action='interest']");
+    if (b && lot && onInterest) onInterest(lot, design);
+  });
   retry.addEventListener("click", () => { if (lot) enter(lot); });
   designs.addEventListener("click", (e) => {
     const b = e.target.closest(".dcard");
