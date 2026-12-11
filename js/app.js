@@ -108,7 +108,7 @@ function enter3D(lot) {
       interestControl,
     });
   }
-  state.view3d.enter(lot);
+  Promise.resolve(state.view3d.enter(lot)).catch((err) => { console.error(err); toast(t("no3d"), 5200); });
 }
 
 function close3D() {
