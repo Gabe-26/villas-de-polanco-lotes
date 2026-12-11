@@ -85,3 +85,7 @@ export function fitDesign(lot, design) {
   }
   return { ok: false, frame, offset: null };
 }
+
+// 3D builders live in houses-build.js (Three.js is passed in, never imported, so this
+// module stays loadable by the map without the 3D engine).
+export { buildHouse, disposeHouse, materialKit, POOL_DEPTH } from "./houses-build.js";

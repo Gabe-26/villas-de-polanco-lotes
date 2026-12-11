@@ -1,0 +1,332 @@
+// 3D overlay: loads Three.js on first use (with real download progress), hosts the scene
+// and its controls (design switcher, sun slider, views, layout toggle, disclaimer).
+import { t, getLang } from "./i18n.js";
+import { DESIGNS, fitDesign } from "./houses.js";
+import { CONFIG } from "./config.js";
+
+const THREE_URL = "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js";
+const THREE_BYTES = 1314681; // uncompressed size of three.module.js r170, for progress
+const DEFAULT_HOUR = 15.5;
+
+/** WebGL usable here? `?nowebgl` forces "no" (used by the checks). */
+export function webglAvailable() {
+  if (/[?&]nowebgl\b/.test(location.search)) return false;
+  try {
+    const c = document.createElement("canvas");
+    return !!(c.getContext("webgl2") || c.getContext("webgl"));
+  } catch {
+    return false;
+  }
+}
+
+const NS = "http://www.w3.org/2000/svg";
+function svg(viewBox, d, cls) {
+  const s = document.createElementNS(NS, "svg");
+  s.setAttribute("viewBox", viewBox);
+  s.setAttribute("aria-hidden", "true");
+  if (cls) s.setAttribute("class", cls);
+  for (const one of [].concat(d)) {
+    const p = document.createElementNS(NS, "path");
+    p.setAttribute("d", one);
+    s.appendChild(p);
+  }
+  return s;
+}
+
+// Street elevations of each design (48 × 28), drawn like an architect's thumbnail.
+const ELEVATIONS = {
+  brisa: ["M2 26h44", "M10 26V14.5M38 26V14.5", "M7 15.5 24 5l17 10.5", "M10 26V17h28", "M14 26v-6h3v6M22 26v-9h4v9M31 26v-6h3v6", "M22 10.5h4v2.5h-4z"],
+  ceiba: ["M1 26h46", "M4 26V15M44 26V15", "M1 15.5 10 8h28l9 7.5", "M4 15h40", "M15 26V15M15 19h29", "M20 26v-5h3v5M27 26v-7h4v7M36 26v-5h3v5", "M7.5 26v-5"],
+  pacifico: ["M2 26h44", "M5 26V15h38v11", "M3 15h42M3 5.5h42", "M5 15V5.5M43 15V5.5", "M18 15V5.5", "M8 7.5v5.5M10.5 7.5v5.5M13 7.5v5.5M15.5 7.5v5.5", "M22 13V8h17v5", "M24 26v-8h4v8M31 23v-5h9v5", "M5 26v-8h11"],
+};
+const ICON = {
+  back: "M15 5 8 12l7 7",
+  plan: ["M4 4h16v16H4z", "M4 11h8v9M12 4v4M15 11h5"],
+  orbit: ["M12 4.5c4.5 0 8 2.2 8 5s-3.5 5-8 5-8-2.2-8-5", "M4 9.5c0 2.3 2.3 4.2 5.5 4.8", "m8 12.4 1.6 1.9-1.9 1.6", "M12 15v4.5"],
+  street: ["M3 20h18", "M6 20V11l6-4 6 4v9", "M10 20v-5h4v5"],
+  aerial: ["M4 4h16v16H4z", "M9 8h6v8H9z", "M4 12h5M15 12h5"],
+};
+
+function h(tag, attrs = {}, ...kids) {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k === "class") n.className = v;
+    else n.setAttribute(k, v === true ? "" : v);
+  }
+  for (const k of kids.flat()) if (k !== null && k !== undefined && k !== false) n.append(k.nodeType ? k : String(k));
+  return n;
+}
+
+function fmtCount(n) {
+  const whole = Math.floor(n), half = n - whole >= 0.5;
+  return `${whole}${half ? "½" : ""}`;
+}
+function bedsText(n) { return t(n === 1 ? "beds1" : "bedsN", { n: fmtCount(n) }); }
+function bathsText(n) { return t(n === 1 ? "baths1" : "bathsN", { n: fmtCount(n) }); }
+function hourText(x) {
+  const hh = Math.floor(x), mm = Math.round((x - hh) * 60);
+  if (getLang() === "en") {
+    const h12 = ((hh + 11) % 12) + 1;
+    return `${h12}:${String(mm).padStart(2, "0")} ${hh < 12 ? "am" : "pm"}`;
+  }
+  return `${hh}:${String(mm).padStart(2, "0")}`;
+}
+
+/**
+ * createView3D({site, onRequestClose, onUnsupported}) → {enter(lot), exit(), relabel(), isOpen}
+ * onRequestClose: the user asked to go back to the map (the app updates routing).
+ * onUnsupported: WebGL is missing; the app shows the friendly message.
+ */
+export function createView3D({ site, onRequestClose, onUnsupported }) {
+  let scene = null, loading = null, lot = null, design = null, hour = DEFAULT_HOUR, view = "orbit", cutaway = false;
+  let fits = {};
+
+  // ------------------------------------------------------------------ DOM
+  const stage = h("div", { class: "v3d__stage" });
+  const back = h("button", { type: "button", class: "v3d__back", "data-i18n-aria": "v3dBack" }, svg("0 0 24 24", ICON.back, "icon"));
+  const title = h("h2", { class: "v3d__title", id: "v3d-title" });
+  const sub = h("p", { class: "v3d__sub" });
+  const layoutBtn = h("button", { type: "button", class: "v3d__chip", "aria-pressed": "false" }, svg("0 0 24 24", ICON.plan, "icon"), h("span", {}));
+  const bar = h("header", { class: "v3d__bar" }, back, h("div", { class: "v3d__heading" }, title, sub), layoutBtn);
+  const designs = h("div", { class: "v3d__designs", role: "radiogroup" });
+  const nofit = h("p", { class: "v3d__nofit", hidden: true });
+  const slider = h("input", { type: "range", min: "6", max: "18", step: "0.25", value: String(DEFAULT_HOUR), class: "v3d__range" });
+  const hourOut = h("output", { class: "v3d__hour" });
+  const sunMorning = h("span", { class: "v3d__sun-end" });
+  const sunAfternoon = h("span", { class: "v3d__sun-end" });
+  const sunRow = h("div", { class: "v3d__sun" },
+    h("div", { class: "v3d__sun-ends" }, sunMorning, hourOut, sunAfternoon),
+    slider);
+  const viewBtns = Object.fromEntries(["orbit", "street", "aerial"].map((v) => [v,
+    h("button", { type: "button", class: "v3d__view", "data-view": v, "aria-pressed": String(v === "orbit") },
+      svg("0 0 24 24", ICON[v], "icon"), h("span", {}))]));
+  const views = h("div", { class: "v3d__views", role: "group" }, ...Object.values(viewBtns));
+  const disclaimer = h("p", { class: "v3d__disclaimer" });
+  const dock = h("div", { class: "v3d__dock" }, designs, nofit, sunRow, views, disclaimer);
+  const hint = h("p", { class: "v3d__hint", "aria-hidden": "true" });
+  const progress = h("span", { class: "v3d__bar-fill" });
+  const loadText = h("p", { class: "v3d__load-text", role: "status" });
+  const retry = h("button", { type: "button", class: "btn btn--primary v3d__retry", hidden: true });
+  const loader = h("div", { class: "v3d__loader" },
+    h("div", { class: "v3d__progress" }, progress), loadText, retry);
+  const root = h("section", { id: "v3d", class: "v3d", hidden: true, "aria-labelledby": "v3d-title" },
+    stage, bar, dock, hint, loader);
+  document.querySelector(".app").append(root);
+
+  // ------------------------------------------------------------------ text
+  function relabel() {
+    back.setAttribute("aria-label", t("v3dBack"));
+    back.title = t("v3dBack");
+    layoutBtn.lastChild.textContent = t("layoutToggle");
+    designs.setAttribute("aria-label", t("designsLabel"));
+    slider.setAttribute("aria-label", t("sunLabel"));
+    sunMorning.textContent = t("sunMorning");
+    sunAfternoon.textContent = t("sunAfternoon");
+    views.setAttribute("aria-label", t("viewsLabel"));
+    viewBtns.orbit.lastChild.textContent = t("viewOrbit");
+    viewBtns.street.lastChild.textContent = t("viewStreet");
+    viewBtns.aerial.lastChild.textContent = t("viewAerial");
+    disclaimer.textContent = t("disclaimer");
+    nofit.textContent = t("noneFit");
+    retry.textContent = t("v3dRetry");
+    hint.textContent = t("gestureHint");
+    hourOut.textContent = hourText(hour);
+    slider.setAttribute("aria-valuetext", hourText(hour));
+    if (lot) {
+      title.textContent = t("lotTitle", { n: lot.number });
+      sub.textContent = `${t("blockName", { b: lot.block })}, ${lot.frontage.street}`;
+      renderDesigns();
+    }
+    if (scene) { scene.relabel(); if (scene.canvas) scene.canvas.setAttribute("aria-label", `${t("v3dTitle")} ${lot ? lot.number : ""}`); }
+  }
+
+  function renderDesigns() {
+    designs.replaceChildren();
+    for (const d of DESIGNS) {
+      const ok = fits[d.id] && fits[d.id].ok;
+      const on = d.id === design;
+      const card = h("button", {
+        type: "button", role: "radio", class: `dcard${ok ? "" : " is-off"}`, "data-id": d.id,
+        "aria-checked": String(on), "aria-disabled": ok ? null : "true", tabindex: on || (!design && ok) ? "0" : "-1",
+      },
+      svg("0 0 48 28", ELEVATIONS[d.id], "dcard__elev"),
+      h("span", { class: "dcard__name" }, d.name),
+      ok
+        ? h("span", { class: "dcard__meta" },
+          h("span", { class: "dcard__area" }, `${d.area_m2}`, h("small", {}, " m²")),
+          h("span", { class: "dcard__rooms" }, h("span", {}, bedsText(d.beds)), h("span", {}, bathsText(d.baths))))
+        : h("span", { class: "dcard__warn" }, t("notRecommended")));
+      designs.append(card);
+    }
+    nofit.hidden = DESIGNS.some((d) => fits[d.id] && fits[d.id].ok);
+  }
+
+  function syncControls() {
+    for (const [v, b] of Object.entries(viewBtns)) b.setAttribute("aria-pressed", String(v === view));
+    layoutBtn.setAttribute("aria-pressed", String(cutaway));
+    layoutBtn.disabled = !design;
+    hourOut.textContent = hourText(hour);
+    slider.value = String(hour);
+    slider.setAttribute("aria-valuetext", hourText(hour));
+    slider.style.setProperty("--k", String((hour - 6) / 12));
+  }
+
+  // ------------------------------------------------------------------ insets
+  function updateInsets() {
+    if (!scene || root.hidden) return;
+    const H = window.innerHeight;
+    const wide = window.matchMedia(`(min-width: ${CONFIG.wideMin}px)`).matches;
+    if (wide) {
+      const d = dock.getBoundingClientRect();
+      scene.setInsets({ top: 0, left: d.right, right: 0, bottom: 0 });
+    } else {
+      const b = bar.getBoundingClientRect(), d = dock.getBoundingClientRect();
+      scene.setInsets({ top: b.bottom, left: 0, right: 0, bottom: H - d.top });
+    }
+  }
+  window.addEventListener("resize", () => requestAnimationFrame(updateInsets));
+
+  // ------------------------------------------------------------------ loading
+  async function load() {
+    if (scene) return scene;
+    if (loading) return loading;
+    loading = (async () => {
+      root.classList.add("is-loading");
+      retry.hidden = true;
+      const setP = (p) => {
+        progress.style.setProperty("--p", String(p));
+        loadText.textContent = p < 1 ? t("v3dLoading", { p: Math.round(p * 100) }) : t("v3dPreparing");
+      };
+      setP(0);
+      // Fetch the engine ourselves to show real progress; the module import below is then
+      // served from the HTTP cache (jsDelivr sends immutable, year-long cache headers).
+      const res = await fetch(THREE_URL);
+      if (!res.ok || !res.body) throw new Error(`three ${res.status}`);
+      const reader = res.body.getReader();
+      let got = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        got += value.length;
+        setP(Math.min(0.96, got / THREE_BYTES));
+      }
+      setP(1);
+      const mod = await import("./scene.js");
+      const s = mod.createScene(stage, site, { label: (k) => t(k), hour });
+      if (!s.supported) return null;
+      scene = s;
+      return s;
+    })();
+    try {
+      return await loading;
+    } finally {
+      loading = null;
+    }
+  }
+
+  // ------------------------------------------------------------------ enter / exit
+  async function enter(theLot) {
+    if (!webglAvailable()) { onUnsupported(); return false; }
+    lot = theLot;
+    fits = Object.fromEntries(DESIGNS.map((d) => [d.id, fitDesign(lot, d)]));
+    const pref = design && fits[design] && fits[design].ok ? design : null;
+    design = pref || (DESIGNS.find((d) => fits[d.id].ok) || {}).id || null;
+    view = "orbit"; cutaway = false;
+    root.hidden = false;
+    document.body.classList.add("in-3d");
+    relabel();
+    syncControls();
+    back.focus({ preventScroll: true });
+    let s = null;
+    try {
+      s = await load();
+    } catch {
+      loadText.textContent = t("v3dLoadError");
+      retry.hidden = false;
+      return false;
+    }
+    if (!s) { exit(); onUnsupported(); return false; }
+    // let the loader paint "Preparando la escena…" before the synchronous scene build
+    if (root.classList.contains("is-loading")) await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 30)));
+    if (lot !== theLot || root.hidden) return false; // closed or switched meanwhile
+    root.classList.remove("is-loading");
+    updateInsets();
+    // Tooling-only query parameters (screenshots, demos): ?design=ceiba&hour=9&view=street&layout=1
+    const q = new URLSearchParams(location.search);
+    if (q.get("design") && fits[q.get("design")]?.ok) design = q.get("design");
+    if (q.get("hour") && Number.isFinite(Number(q.get("hour")))) hour = Math.min(18, Math.max(6, Number(q.get("hour"))));
+    s.setHour(hour);
+    design = s.open(lot, design);
+    if (["street", "aerial"].includes(q.get("view"))) { view = q.get("view"); s.setView(view); }
+    if (q.get("layout") === "1" && design) { cutaway = true; s.setCutaway(true); view = s.view; }
+    relabel();
+    syncControls();
+    root.classList.add("show-hint");
+    setTimeout(() => root.classList.remove("show-hint"), 4200);
+    requestAnimationFrame(updateInsets);
+    return true;
+  }
+
+  function exit() {
+    if (root.hidden) return;
+    root.hidden = true;
+    root.classList.remove("show-hint");
+    document.body.classList.remove("in-3d");
+    if (scene) scene.close();
+    lot = null;
+  }
+
+  // ------------------------------------------------------------------ events
+  back.addEventListener("click", () => onRequestClose());
+  retry.addEventListener("click", () => { if (lot) enter(lot); });
+  designs.addEventListener("click", (e) => {
+    const b = e.target.closest(".dcard");
+    if (!b || b.getAttribute("aria-disabled") === "true" || !scene) return;
+    design = scene.setDesign(b.getAttribute("data-id"));
+    renderDesigns();
+    syncControls();
+    designs.querySelector(`[data-id="${design}"]`)?.focus({ preventScroll: true });
+  });
+  designs.addEventListener("keydown", (e) => {
+    if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key)) return;
+    const ok = DESIGNS.filter((d) => fits[d.id] && fits[d.id].ok).map((d) => d.id);
+    if (!ok.length || !scene) return;
+    e.preventDefault();
+    const i = ok.indexOf(design);
+    const step = e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1 : 1;
+    design = scene.setDesign(ok[(i + step + ok.length) % ok.length]);
+    renderDesigns();
+    syncControls();
+    designs.querySelector(`[data-id="${design}"]`)?.focus({ preventScroll: true });
+  });
+  slider.addEventListener("input", () => {
+    hour = Number(slider.value);
+    if (scene) scene.setHour(hour);
+    syncControls();
+  });
+  for (const [v, b] of Object.entries(viewBtns)) {
+    b.addEventListener("click", () => {
+      view = v;
+      if (v === "street" && cutaway) { cutaway = false; if (scene) scene.setCutaway(false); }
+      if (scene) scene.setView(v);
+      syncControls();
+    });
+  }
+  layoutBtn.addEventListener("click", () => {
+    cutaway = !cutaway;
+    if (scene) { scene.setCutaway(cutaway); view = scene.view; }
+    syncControls();
+  });
+  stage.addEventListener("pointerdown", () => root.classList.remove("show-hint"));
+  root.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") { e.stopPropagation(); onRequestClose(); }
+  });
+
+  relabel();
+  return {
+    enter, exit, relabel,
+    get isOpen() { return !root.hidden; },
+    get scene() { return scene; },
+  };
+}
