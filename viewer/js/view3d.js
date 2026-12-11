@@ -3,21 +3,14 @@
 import { t, getLang } from "./i18n.js";
 import { DESIGNS, fitDesign } from "./houses.js";
 import { CONFIG } from "./config.js";
+import { webglAvailable } from "./webgl.js";
+
+export { webglAvailable };
 
 const THREE_URL = "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js";
 const THREE_BYTES = 1314681; // uncompressed size of three.module.js r170, for progress
 const DEFAULT_HOUR = 15.5;
 
-/** WebGL usable here? `?nowebgl` forces "no" (used by the checks). */
-export function webglAvailable() {
-  if (/[?&]nowebgl\b/.test(location.search)) return false;
-  try {
-    const c = document.createElement("canvas");
-    return !!(c.getContext("webgl2") || c.getContext("webgl"));
-  } catch {
-    return false;
-  }
-}
 
 const NS = "http://www.w3.org/2000/svg";
 function svg(viewBox, d, cls) {
@@ -80,6 +73,7 @@ function hourText(x) {
  */
 export function createView3D({ site, onRequestClose, onUnsupported }) {
   let scene = null, loading = null, lot = null, design = null, hour = DEFAULT_HOUR, view = "orbit", cutaway = false;
+  let floor = 0, returnFocus = null;
   let fits = {};
 
   // ------------------------------------------------------------------ DOM
@@ -110,9 +104,14 @@ export function createView3D({ site, onRequestClose, onUnsupported }) {
   const retry = h("button", { type: "button", class: "btn btn--primary v3d__retry", hidden: true });
   const loader = h("div", { class: "v3d__loader" },
     h("div", { class: "v3d__progress" }, progress), loadText, retry);
+  // plan floor switch for two-storey designs in "Ver distribución"
+  const floorBtns = [0, 1].map((f) => h("button", { type: "button", class: "v3d__floor", "data-floor": String(f), "aria-pressed": String(f === 0) }));
+  const floors = h("div", { class: "v3d__floors", role: "group", hidden: true }, ...floorBtns);
   const root = h("section", { id: "v3d", class: "v3d", hidden: true, "aria-labelledby": "v3d-title", tabindex: "-1" },
-    stage, bar, dock, hint, loader);
-  document.querySelector(".app").append(root);
+    stage, bar, floors, dock, hint, loader);
+  // Mounted beside .app (not inside it) so the whole map UI can be made inert while open.
+  const app = document.querySelector(".app");
+  app.after(root);
 
   // ------------------------------------------------------------------ text
   function relabel() {
@@ -131,6 +130,10 @@ export function createView3D({ site, onRequestClose, onUnsupported }) {
     nofit.textContent = t("noneFit");
     retry.textContent = t("v3dRetry");
     hint.textContent = t("gestureHint");
+    floors.setAttribute("aria-label", t("floorsLabel"));
+    floorBtns[0].textContent = t("groundFloor");
+    floorBtns[1].textContent = t("upperFloor");
+    if (root.classList.contains("is-lost")) loadText.textContent = t("v3dLost");
     hourOut.textContent = hourText(hour);
     slider.setAttribute("aria-valuetext", hourText(hour));
     if (lot) {
@@ -166,6 +169,9 @@ export function createView3D({ site, onRequestClose, onUnsupported }) {
     for (const [v, b] of Object.entries(viewBtns)) b.setAttribute("aria-pressed", String(v === view));
     layoutBtn.setAttribute("aria-pressed", String(cutaway));
     layoutBtn.disabled = !design;
+    const two = !!(scene && design && scene.floors > 1);
+    floors.hidden = !(cutaway && two);
+    for (const b of floorBtns) b.setAttribute("aria-pressed", String(Number(b.dataset.floor) === floor));
     hourOut.textContent = hourText(hour);
     slider.value = String(hour);
     slider.setAttribute("aria-valuetext", hourText(hour));
@@ -213,7 +219,14 @@ export function createView3D({ site, onRequestClose, onUnsupported }) {
       }
       setP(1);
       const mod = await import("./scene.js");
-      const s = mod.createScene(stage, site, { label: (k) => t(k), hour });
+      const s = mod.createScene(stage, site, {
+        label: (k) => t(k), hour,
+        onContextLost: () => {
+          root.classList.add("is-lost");
+          loadText.textContent = t("v3dLost");
+        },
+        onContextRestored: () => root.classList.remove("is-lost"),
+      });
       if (!s.supported) return null;
       scene = s;
       return s;
@@ -232,9 +245,12 @@ export function createView3D({ site, onRequestClose, onUnsupported }) {
     fits = Object.fromEntries(DESIGNS.map((d) => [d.id, fitDesign(lot, d)]));
     const pref = design && fits[design] && fits[design].ok ? design : null;
     design = pref || (DESIGNS.find((d) => fits[d.id].ok) || {}).id || null;
-    view = "orbit"; cutaway = false;
+    view = "orbit"; cutaway = false; floor = 0;
+    if (root.hidden) returnFocus = document.activeElement;
     root.hidden = false;
     document.body.classList.add("in-3d");
+    // the map, search and card beneath leave the tab order and the accessibility tree
+    app.inert = true;
     relabel();
     syncControls();
     root.focus({ preventScroll: true }); // announces the lot; Tab reaches "Volver al plano" first
@@ -259,7 +275,10 @@ export function createView3D({ site, onRequestClose, onUnsupported }) {
     s.setHour(hour);
     design = s.open(lot, design);
     if (["street", "aerial"].includes(q.get("view"))) { view = q.get("view"); s.setView(view); }
-    if (q.get("layout") === "1" && design) { cutaway = true; s.setCutaway(true); view = s.view; }
+    if (q.get("layout") === "1" && design) {
+      cutaway = true; s.setCutaway(true); view = s.view;
+      if (q.get("floor") === "1") { floor = 1; s.setFloor(1); }
+    }
     relabel();
     syncControls();
     root.classList.add("show-hint");
@@ -271,10 +290,20 @@ export function createView3D({ site, onRequestClose, onUnsupported }) {
   function exit() {
     if (root.hidden) return;
     root.hidden = true;
-    root.classList.remove("show-hint");
+    root.classList.remove("show-hint", "is-lost");
     document.body.classList.remove("in-3d");
+    app.inert = false;
     if (scene) scene.close();
     lot = null;
+    // back to "Ver en 3D" (the card may re-render first, so look it up after a frame)
+    const prev = returnFocus;
+    returnFocus = null;
+    requestAnimationFrame(() => {
+      const btn = document.querySelector('#card:not([hidden]) [data-action="3d"]');
+      const target = btn || (prev && prev.isConnected ? prev : null);
+      const lostFocus = !document.activeElement || document.activeElement === document.body || root.contains(document.activeElement);
+      if (target && lostFocus) target.focus({ preventScroll: true });
+    });
   }
 
   // ------------------------------------------------------------------ events
@@ -318,6 +347,13 @@ export function createView3D({ site, onRequestClose, onUnsupported }) {
     if (scene) { scene.setCutaway(cutaway); view = scene.view; }
     syncControls();
   });
+  for (const b of floorBtns) {
+    b.addEventListener("click", () => {
+      floor = Number(b.dataset.floor);
+      if (scene) scene.setFloor(floor);
+      syncControls();
+    });
+  }
   stage.addEventListener("pointerdown", () => root.classList.remove("show-hint"));
   root.addEventListener("keydown", (e) => {
     if (e.key === "Escape") { e.stopPropagation(); onRequestClose(); }

@@ -4,6 +4,7 @@ import { createScene } from "../js/scene.js";
 import { DESIGNS, fitDesign } from "../js/houses.js";
 import { pointInPolygon, distToPolygon } from "../js/geo.js";
 import { STRINGS } from "../js/i18n.js";
+import { webglAvailable } from "../js/webgl.js";
 
 const notes = document.getElementById("notes");
 const note = (s) => { notes.textContent += s + "\n"; };
@@ -60,9 +61,10 @@ test("open + 20 setDesign: geometries and textures return to the first-open leve
   const mem = () => ({ ...s.debug.renderer.info.memory });
   const m0 = mem();
   const ids = DESIGNS.map((d) => d.id).filter((id) => fitDesign(lot, DESIGNS.find((d) => d.id === id)).ok);
-  assert(ids.length >= 2, "a-12 fits at least two designs");
+  assert(ids.length === 3, "a-12 fits all three designs");
+  // 20 switches, the last one landing back on the first design so like is compared with like
   for (let i = 1; i <= 20; i++) {
-    s.setDesign(ids[i % ids.length]);
+    s.setDesign(ids[(i + 1) % ids.length]);
     s.debug.renderNow();
   }
   const m1 = mem();
@@ -129,6 +131,110 @@ test("scene triangle budget (a-12, each design) < 150k", async () => {
   }
   note(`rendered triangles per frame (incl. environment): ${JSON.stringify(out)}; draw calls ${s.debug.renderer.info.render.calls}`);
   for (const [k, v] of Object.entries(out)) assert(v < 150000, `${k}: ${v}`);
+});
+
+const BED = { room_bed: 1, room_master: 1, room_bedStudy: 1 };
+const BATH = { room_bath: 1, room_masterBath: 1, room_halfBath: 0.5 };
+
+test("'Ver distribución' labels match each card: bedrooms and baths, on every floor", () => {
+  const s = getScene();
+  const lot = site.lots.find((l) => l.id === "a-12");
+  s.open(lot, "brisa");
+  const seen = {};
+  for (const d of DESIGNS) {
+    assert(s.setDesign(d.id) === d.id || s.design === d.id, `${d.id} placed on a-12`);
+    const rooms = s.debug.house.userData.rooms;
+    const beds = rooms.reduce((n, r) => n + (BED[r.name_key] || 0), 0);
+    const baths = rooms.reduce((n, r) => n + (BATH[r.name_key] || 0), 0);
+    seen[d.id] = { beds, baths, floors: s.debug.house.userData.floors };
+    assert(beds === d.beds, `${d.id}: ${beds} bedroom labels, card says ${d.beds}`);
+    assert(baths === d.baths, `${d.id}: ${baths} bath labels, card says ${d.baths}`);
+    assert(s.debug.house.userData.floors === d.storeys, `${d.id}: floors`);
+    for (const r of rooms) assert(STRINGS.es[r.name_key] && STRINGS.en[r.name_key], `${r.name_key} translated`);
+  }
+  note(`labels per design: ${JSON.stringify(seen)}`);
+});
+
+test("Pacífico plan view: planta baja hides the upper floor, planta alta shows it with its labels", async () => {
+  const s = getScene();
+  s.open(site.lots.find((l) => l.id === "a-12"), "pacifico");
+  s.setCutaway(true);
+  s.setFloor(0);
+  s.debug.renderNow();
+  const ud = () => s.debug.house.userData;
+  const vis = (parts) => parts.every((m) => m.visible);
+  const hid = (parts) => parts.every((m) => !m.visible);
+  assert(hid(ud().roofParts) && hid(ud().upperParts), "ground plan: roof and upper hidden");
+  const shown = () => [...document.querySelectorAll(".v3d-labels .v3d-label")].filter((el) => el.style.visibility !== "hidden").map((el) => el.dataset.floor);
+  assert(shown().length && shown().every((f) => f === "0"), `ground plan labels ${shown()}`);
+  s.setFloor(1);
+  s.debug.renderNow();
+  assert(hid(ud().roofParts) && vis(ud().upperParts), "upper plan: roof hidden, upper shown");
+  assert(shown().length >= 5 && shown().every((f) => f === "1"), `upper plan labels ${shown()}`);
+  s.setCutaway(false);
+  s.debug.renderNow();
+  assert(vis(ud().roofParts) && vis(ud().upperParts), "normal view: everything shown");
+  s.setFloor(0);
+});
+
+test("WebGL probe is memoised: repeated checks create no new contexts", () => {
+  const orig = HTMLCanvasElement.prototype.getContext;
+  let calls = 0;
+  HTMLCanvasElement.prototype.getContext = function (...a) { calls++; return orig.apply(this, a); };
+  try {
+    for (let i = 0; i < 5; i++) assert(webglAvailable() === true, "available");
+  } finally {
+    HTMLCanvasElement.prototype.getContext = orig;
+  }
+  assert(calls === 0, `${calls} getContext calls`);
+});
+
+test("context loss: friendly pause, then the lot is rebuilt on restore", async () => {
+  const div = document.createElement("div");
+  div.style.cssText = "position:relative;width:320px;height:240px";
+  stage.after(div);
+  const events = [];
+  const s = createScene(div, site, { animate: false, onContextLost: () => events.push("lost"), onContextRestored: () => events.push("restored") });
+  try {
+    s.open(site.lots.find((l) => l.id === "a-12"), "ceiba");
+    s.debug.renderNow();
+    const ext = s.debug.renderer.getContext().getExtension("WEBGL_lose_context");
+    assert(ext, "WEBGL_lose_context available");
+    ext.loseContext();
+    assert(await waitFor(() => events.includes("lost"), 3000), "lost reported");
+    ext.restoreContext();
+    assert(await waitFor(() => events.includes("restored"), 3000), "restored reported");
+    assert(s.design === "ceiba" && s.debug.house, "same design rebuilt");
+    s.debug.renderNow();
+    assert(s.debug.renderer.info.render.triangles > 1000, "renders again");
+  } finally {
+    s.dispose();
+    div.remove();
+  }
+});
+
+test("app 3D overlay: map is inert while open, focus moves in, and returns to 'Ver en 3D' on close", async () => {
+  const frame = document.getElementById("app");
+  frame.src = "../index.html?a11y#lote-a-12";
+  await new Promise((r) => frame.addEventListener("load", r, { once: true }));
+  const doc = () => frame.contentDocument;
+  const btn = await waitFor(() => doc().querySelector('#card [data-action="3d"]'));
+  assert(btn, "3D button");
+  btn.focus();
+  btn.click();
+  const v3d = await waitFor(() => { const v = doc().getElementById("v3d"); return v && !v.hidden && !v.classList.contains("is-loading") ? v : null; }, 20000);
+  assert(v3d, "overlay open and loaded");
+  assert(doc().querySelector(".app").inert, ".app is inert");
+  assert(doc().getElementById("q").closest("[inert]"), "search is inert");
+  assert(doc().getElementById("card").closest("[inert]"), "card is inert");
+  assert(doc().getElementById("map").closest("[inert]"), "map is inert");
+  assert(v3d.contains(doc().activeElement), "focus is inside the overlay");
+  doc().querySelector(".v3d__back").click();
+  const closed = await waitFor(() => doc().getElementById("v3d").hidden && frame.contentWindow.location.hash === "#lote-a-12", 4000);
+  assert(closed, "closed back to the card");
+  assert(!doc().querySelector("[inert]"), "nothing inert after close");
+  const focused = await waitFor(() => doc().activeElement && doc().activeElement.getAttribute("data-action") === "3d", 2000);
+  assert(focused, `focus back on 'Ver en 3D' (now ${doc().activeElement && doc().activeElement.outerHTML.slice(0, 60)})`);
 });
 
 await run([]);

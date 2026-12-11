@@ -48,8 +48,8 @@ const MAT_DEFS = {
 
 /**
  * Materials shared by every house (and the scene's environment, via extraDefs).
- * get(key, fade) returns a cached material; fade=true gives a separate clone so roof and
- * upper floor can fade without touching the rest. dispose() frees materials only:
+ * get(key, layer) returns a cached material; a layer other than "main" ("roof", "upper")
+ * gets its own clone so each layer can fade on its own. dispose() frees materials only:
  * textures belong to the caller.
  */
 export function materialKit(THREE, tex, extraDefs = {}) {
@@ -69,11 +69,12 @@ export function materialKit(THREE, tex, extraDefs = {}) {
   }
   return {
     tex,
-    get(key, fade = false) {
-      const k = fade ? `${key}@fade` : key;
+    get(key, layer = "main") {
+      const fade = layer && layer !== "main";
+      const k = fade ? `${key}@${layer}` : key;
       if (!cache.has(k)) {
         const m = make(key);
-        if (fade) m.userData.fade = true;
+        if (fade) m.userData.fade = layer;
         cache.set(k, m);
       }
       return cache.get(k);
@@ -199,9 +200,10 @@ export class Builder {
     this.style = style;
     this.parts = new Map();
     this.m = new THREE.Matrix4();
+    this.layer = "main"; // default layer for parts added without one
   }
 
-  add(geo, mat, layer = "main") {
+  add(geo, mat, layer = this.layer) {
     const key = `${layer}|${mat}`;
     if (!this.parts.has(key)) this.parts.set(key, []);
     this.parts.get(key).push(geo);
@@ -241,7 +243,7 @@ export class Builder {
    * A wall along a→b (x,z), from y0 up h metres, thickness t, with openings
    * [{s (m from a), w, kind, y?, h?}]. outward = unit (x,z) pointing outside, or null.
    */
-  wall({ a, b, y0, h, t = 0.2, mat, openings = [], outward = null, layer = "main", style = this.style }) {
+  wall({ a, b, y0, h, t = 0.2, mat, openings = [], outward = null, layer = this.layer, style = this.style }) {
     const THREE = this.T;
     const dx = b[0] - a[0], dz = b[1] - a[1];
     const L = Math.hypot(dx, dz);
@@ -324,7 +326,7 @@ export class Builder {
   }
 
   /** Exterior walls around a rectilinear outline (outer faces), with per-edge openings. */
-  outline(poly, edges, { y0, h, t = 0.2, mat, layer = "main" }) {
+  outline(poly, edges, { y0, h, t = 0.2, mat, layer = this.layer }) {
     const n = poly.length;
     for (let i = 0; i < n; i++) {
       const P = poly[i], Q = poly[(i + 1) % n];
@@ -516,7 +518,7 @@ export class Builder {
       const [layer, mat] = key.split("|");
       const g = mergeGeometries(THREE, geoms);
       tris += g.attributes.position.count / 3;
-      const mesh = new THREE.Mesh(g, this.kit.get(mat, layer !== "main"));
+      const mesh = new THREE.Mesh(g, this.kit.get(mat, layer));
       mesh.name = key;
       mesh.castShadow = mat !== "water" && mat !== "glassRail";
       mesh.receiveShadow = true;
@@ -536,40 +538,51 @@ export class Builder {
 
 const FL_LOW = 0.45;
 
+// Plans. Enclosed areas match each card; porches, the corredor, carports and terraces are
+// covered or open structures outside the enclosed area (see DESIGNS in houses.js).
+// Rooms carry `floor` (0 ground, 1 upper) for the "Ver distribución" labels.
+
+const opening = (s, w = 0.85) => ({ s, w, kind: "open" });
+
+/** 12 cm partitions: [[a, b, openings?], ...] on one floor. */
+function partitions(B, y0, h, list) {
+  for (const [a, b, open = []] of list) B.wall({ a, b, y0, h, t: 0.12, mat: "interior", openings: open });
+}
+
+/** Brisa: 10 × 8.5 = 85 m² enclosed, plus a 10 × 2 front porch under the same gable. */
 function brisa(B) {
-  const FL = FL_LOW, H = 2.7, yW = FL + H, w = 10, d = 8.5;
+  const FL = FL_LOW, H = 2.7, yW = FL + H, w = 10, d = 10.5, z0 = 2.0;
   B.box("base", 0, 0, 0, w, FL - 0.02, d);
-  B.box("floor", 0.1, FL - 0.02, 2.2, w - 0.1, FL, d - 0.1);
-  B.box("porch", 0, FL - 0.02, 0, w, FL, 2.2);
-  B.outline([[0, 2.2], [w, 2.2], [w, d], [0, d]], [
+  B.box("floor", 0.1, FL - 0.02, z0, w - 0.1, FL, d - 0.1);
+  B.box("porch", 0, FL - 0.02, 0, w, FL, z0);
+  B.outline([[0, z0], [w, z0], [w, d], [0, d]], [
     { open: [{ s: 0.9, w: 1.6, kind: "window" }, { s: 4.5, w: 1.0, kind: "door" }, { s: 7.4, w: 1.5, kind: "window", y: 1.05, h: 1.2 }] },
-    { open: [{ s: 0.9, w: 1.0, kind: "window", y: 1.05, h: 1.2 }, { s: 3.9, w: 1.4, kind: "window" }] },
+    { open: [{ s: 0.9, w: 1.0, kind: "window", y: 1.05, h: 1.2 }, { s: 5.0, w: 1.4, kind: "window" }] },
     { open: [{ s: 1.3, w: 1.4, kind: "window" }, { s: 4.1, w: 0.7, kind: "high" }, { s: 7.3, w: 1.4, kind: "window" }] },
-    { open: [{ s: 1.0, w: 1.4, kind: "window" }, { s: 3.8, w: 1.4, kind: "window" }] },
+    { open: [{ s: 1.0, w: 1.4, kind: "window" }, { s: 4.9, w: 1.4, kind: "window" }] },
   ], { y0: FL, h: H, mat: "plasterWarm" });
-  // interior partitions
-  const iw = (a, b, open = []) => B.wall({ a, b, y0: FL, h: H, t: 0.12, mat: "interior", openings: open });
-  iw([0.2, 5.4], [9.8, 5.4], [{ s: 2.7, w: 0.85, kind: "open" }, { s: 4.2, w: 0.7, kind: "open" }, { s: 6.4, w: 0.85, kind: "open" }]);
-  iw([4.2, 5.46], [4.2, 8.3]);
-  iw([6.0, 5.46], [6.0, 8.3]);
-  // furniture
-  B.sofa(0.5, 4.45, 2.9, 5.3, FL, "z1");
-  B.table(1.1, 3.4, 2.3, 3.95, FL, 0.42);
-  B.table(4.6, 3.2, 6.0, 4.2, FL);
-  B.counter(6.5, 2.3, 9.9, 2.9, FL);
-  B.counter(9.3, 2.9, 9.9, 4.6, FL);
-  B.bed(0.9, 6.3, 2.5, 8.3, FL, "z1");
-  B.bed(7.2, 6.3, 8.8, 8.3, FL, "z1");
-  B.counter(4.35, 7.7, 5.85, 8.3, FL);
-  // porch: wooden posts, beam, railings, steps
+  // living/kitchen at the front; bedroom, bath, bedroom at the back
+  partitions(B, FL, H, [
+    [[0.1, 6.4], [9.9, 6.4], [opening(2.6), opening(4.5, 0.7), opening(6.8)]],
+    [[4.2, 6.46], [4.2, 10.4]],
+    [[6.0, 6.46], [6.0, 10.4]],
+  ]);
+  B.sofa(0.5, 5.4, 2.9, 6.3, FL, "z1");
+  B.table(1.1, 4.4, 2.3, 4.95, FL, 0.42);
+  B.table(4.0, 3.4, 5.4, 4.4, FL);
+  B.counter(6.5, 2.1, 9.9, 2.7, FL);
+  B.counter(9.3, 2.7, 9.9, 4.6, FL);
+  B.bed(0.9, 8.3, 2.5, 10.35, FL, "z1");
+  B.bed(7.2, 8.3, 8.8, 10.35, FL, "z1");
+  B.counter(4.35, 9.8, 5.85, 10.35, FL);
+  // porch: timber posts, beam, railings, steps, planters
   for (const x of [0.2, 4.0, 6.0, 9.8]) B.box("wood", x - 0.1, FL, 0.1, x + 0.1, yW, 0.3);
   B.box("wood", 0, yW - 0.26, 0.08, w, yW, 0.32);
   B.railing(0.3, 0.2, 3.9, 0.2, FL, 0.9, "wood");
   B.railing(6.1, 0.2, 9.7, 0.2, FL, 0.9, "wood");
-  B.railing(0.2, 0.35, 0.2, 2.15, FL, 0.9, "wood");
-  B.railing(9.8, 0.35, 9.8, 2.15, FL, 0.9, "wood");
+  B.railing(0.2, 0.35, 0.2, 1.95, FL, 0.9, "wood");
+  B.railing(9.8, 0.35, 9.8, 1.95, FL, 0.9, "wood");
   B.steps(4.1, 5.9, -0.9, FL);
-  // porch planters either side of the steps
   for (const x of [3.3, 6.1]) B.box("teal", x, 0, -0.75, x + 0.6, 0.5, -0.15);
   // gable roof facing the street
   const pitch = (24 * Math.PI) / 180, tp = Math.tan(pitch);
@@ -577,190 +590,207 @@ function brisa(B) {
   const yR = B.gableRoof(-ov, w + ov, -0.55, d + 0.6, yEdge, pitch);
   B.gable("wood", 0, w, yW, yR - 0.17, 0.2, 0.18);
   B.gable("plasterWarm", 0, w, yW, yR - 0.17, d - 0.1, 0.2);
-  B.box("ceiling", 0, yW - 0.03, -0.55, w, yW, 2.2, "roof");
-  // gable vent: louvred square in the front gable
+  B.box("ceiling", 0, yW - 0.03, -0.55, w, yW, z0, "roof");
   B.box("trim", 4.45, yW + 0.85, 0.05, 5.55, yW + 1.55, 0.12, "roof");
   for (let y = yW + 0.92; y < yW + 1.5; y += 0.1) B.box("teal", 4.52, y, 0.02, 5.48, y + 0.05, 0.08, "roof");
   return {
     rooms: [
-      { name_key: "room_livingDining", at: [2.7, 3.6] },
-      { name_key: "room_kitchen", at: [7.9, 3.9] },
-      { name_key: "room_bed", at: [2.1, 6.9] },
-      { name_key: "room_bath", at: [5.1, 6.9] },
-      { name_key: "room_bed", at: [7.9, 6.9] },
-      { name_key: "room_porch", at: [5.0, 1.1] },
+      { name_key: "room_livingDining", at: [2.9, 4.0] },
+      { name_key: "room_kitchen", at: [8.0, 4.3] },
+      { name_key: "room_bed", at: [2.1, 7.4] },
+      { name_key: "room_bath", at: [5.1, 7.8] },
+      { name_key: "room_bed", at: [8.0, 7.4] },
+      { name_key: "room_porch", at: [5.0, 1.0] },
     ],
+    floorY: [FL + 0.15],
     door: [5.0, -0.9],
-    // one parking pad beside the house; the scene tries the left side, then the right
-    pads: [{ x0: -3.0, x1: -0.4, z1: 4.6, car: true }, { x0: w + 0.4, x1: w + 3.0, z1: 4.6, car: true }],
+    // one open parking pad beside the house; the scene tries the left side, then the right
+    pads: [{ x0: -3.0, x1: -0.4, z1: 5.6, car: true }, { x0: w + 0.4, x1: w + 3.0, z1: 5.6, car: true }],
     drive: null,
   };
 }
 
+/**
+ * Ceiba: L of 10 × 11 + 5 × 6 = 140 m² enclosed; a 10 × 2.4 corredor in front and a
+ * 5 × 7.4 carport in the notch, both under the one hip roof.
+ */
 function ceiba(B) {
-  const FL = FL_LOW, H = 2.8, yW = FL + H, w = 15, d = 12;
-  // platform + carport slab
+  const FL = FL_LOW, H = 2.8, yW = FL + H, w = 15, d = 13.4;
   B.box("base", 5, 0, 0, w, FL - 0.02, d);
-  B.box("base", 0, 0, 8, 5, FL - 0.02, d);
-  B.box("concrete", 0, 0, 0, 5, 0.1, 8);
-  B.box("floor", 5.1, FL - 0.02, 2.4, 12.8, FL, 7.0);
-  B.box("floor", 5.1, FL - 0.02, 7.0, w - 0.1, FL, d - 0.1);
-  B.box("floor", 0.1, FL - 0.02, 8.0, 5.1, FL, d - 0.1);
+  B.box("base", 0, 0, 7.4, 5, FL - 0.02, d);
+  B.box("concrete", 0, 0, 0, 5, 0.1, 7.4);
+  B.box("floor", 5.1, FL - 0.02, 2.4, w - 0.1, FL, d - 0.1);
+  B.box("floor", 0.1, FL - 0.02, 7.4, 5.1, FL, d - 0.1);
   B.box("porch", 5, FL - 0.02, 0, w, FL, 2.4);
-  B.box("porch", 12.8, FL - 0.02, 2.4, w, FL, 7.0);
-  B.outline([[5, 2.4], [12.8, 2.4], [12.8, 7], [15, 7], [15, 12], [0, 12], [0, 8], [5, 8]], [
-    { open: [{ s: 0.6, w: 1.8, kind: "window" }, { s: 2.6, w: 1.3, kind: "door" }, { s: 5.2, w: 1.8, kind: "window" }] },
-    { open: [{ s: 1.4, w: 1.4, kind: "window" }] },
-    { open: [{ s: 0.5, w: 1.2, kind: "window" }] },
-    { open: [{ s: 2.0, w: 1.6, kind: "window" }] },
-    { open: [{ s: 1.2, w: 1.6, kind: "window" }, { s: 5.0, w: 0.7, kind: "high" }, { s: 7.4, w: 1.6, kind: "window" }, { s: 10.6, w: 0.6, kind: "high" }, { s: 12.4, w: 1.6, kind: "window" }] },
-    { open: [{ s: 0.8, w: 1.4, kind: "window" }, { s: 2.9, w: 0.6, kind: "high" }] },
+  B.outline([[5, 2.4], [15, 2.4], [15, 13.4], [0, 13.4], [0, 7.4], [5, 7.4]], [
+    { open: [{ s: 1.0, w: 1.8, kind: "window" }, { s: 3.6, w: 1.3, kind: "door" }, { s: 6.6, w: 1.8, kind: "window" }] },
+    { open: [{ s: 1.6, w: 1.4, kind: "window" }, { s: 6.0, w: 1.6, kind: "window" }, { s: 9.4, w: 0.7, kind: "high" }] },
+    { open: [{ s: 1.6, w: 0.7, kind: "high" }, { s: 5.6, w: 0.6, kind: "high" }, { s: 7.6, w: 1.6, kind: "window" }, { s: 11.4, w: 1.6, kind: "window" }] },
+    { open: [{ s: 1.2, w: 1.4, kind: "window" }, { s: 4.6, w: 0.6, kind: "high" }] },
     { open: [{ s: 1.0, w: 0.9, kind: "door" }] },
     { open: [{ s: 1.6, w: 1.6, kind: "window" }] },
   ], { y0: FL, h: H, mat: "plasterSand" });
-  const iw = (a, b, open = []) => B.wall({ a, b, y0: FL, h: H, t: 0.12, mat: "interior", openings: open });
-  iw([9.4, 2.5], [9.4, 8.0], [{ s: 0.9, w: 2.8, kind: "open" }]);
-  iw([5.1, 8.0], [10.6, 8.0], [{ s: 0.9, w: 2.6, kind: "open" }]);
-  iw([0.1, 9.3], [10.6, 9.3], [{ s: 1.3, w: 0.9, kind: "open" }, { s: 3.8, w: 0.7, kind: "open" }, { s: 6.3, w: 0.9, kind: "open" }]);
-  iw([10.6, 7.0], [10.6, 11.9], [{ s: 1.1, w: 0.9, kind: "open" }, { s: 3.4, w: 0.7, kind: "open" }]);
-  iw([10.6, 7.0], [12.8, 7.0]);
-  iw([3.4, 9.3], [3.4, 11.9]);
-  iw([5.2, 9.3], [5.2, 11.9]);
-  iw([8.8, 9.3], [8.8, 11.9]);
-  // furniture
-  B.sofa(5.6, 5.4, 8.4, 6.3, FL, "z1");
+  partitions(B, FL, H, [
+    [[10, 2.5], [10, 7.4], [opening(0.9, 2.8)]], // sala | cocina-comedor, open plan
+    [[5.1, 7.4], [10.4, 7.4], [opening(1.0, 2.6)]], // living | hall
+    [[10.4, 7.4], [14.9, 7.4]], // kitchen | main bedroom
+    [[0.1, 8.8], [10.4, 8.8], [opening(1.6), opening(6.0), opening(8.7, 0.7)]],
+    [[5.0, 8.8], [5.0, 13.3]],
+    [[8.4, 8.8], [8.4, 13.3]],
+    [[10.4, 7.4], [10.4, 13.3], [opening(0.2, 0.9)]],
+    [[10.4, 11.2], [14.9, 11.2], [opening(0.4, 0.7)]],
+  ]);
+  B.sofa(5.6, 6.4, 8.4, 7.3, FL, "z1");
   B.sofa(5.4, 3.6, 6.2, 5.2, FL, "x0");
-  B.table(6.6, 4.2, 7.8, 4.9, FL, 0.42);
-  B.table(10.0, 3.3, 11.6, 4.3, FL);
-  B.counter(12.1, 4.6, 12.7, 7.0, FL);
-  B.counter(9.5, 6.4, 12.1, 7.0, FL);
-  B.bed(12.0, 9.8, 13.8, 11.9, FL, "z1");
-  B.bed(6.2, 10.0, 7.8, 11.9, FL, "z1");
-  B.bed(0.9, 10.0, 2.5, 11.9, FL, "z1");
-  B.counter(9.0, 11.3, 10.5, 11.9, FL);
-  B.counter(3.55, 11.3, 5.1, 11.9, FL);
-  // corredor columns: round, white, with square base and capital
-  const col = (x, z) => {
-    B.box("trim", x - 0.17, FL, z - 0.17, x + 0.17, FL + 0.18, z + 0.17);
-    B.cyl("trim", x, z, 0.12, FL + 0.18, yW - 0.2, 14);
+  B.table(6.6, 4.6, 7.8, 5.3, FL, 0.42);
+  B.table(10.8, 5.4, 12.4, 6.4, FL);
+  B.counter(12.4, 2.5, 14.9, 3.1, FL);
+  B.counter(14.3, 3.1, 14.9, 5.4, FL);
+  B.bed(12.0, 9.0, 13.8, 11.1, FL, "z1");
+  B.bed(6.0, 11.2, 7.6, 13.3, FL, "z1");
+  B.bed(1.2, 11.2, 2.8, 13.3, FL, "z1");
+  B.counter(8.55, 12.7, 10.3, 13.3, FL);
+  B.counter(13.0, 12.7, 14.85, 13.3, FL);
+  // corredor columns: round, white, square base and capital
+  const col = (x, z, y0 = FL) => {
+    B.box("trim", x - 0.17, y0, z - 0.17, x + 0.17, y0 + 0.18, z + 0.17);
+    B.cyl("trim", x, z, 0.12, y0 + 0.18, yW - 0.2, 14);
     B.box("trim", x - 0.17, yW - 0.2, z - 0.17, x + 0.17, yW, z + 0.17);
   };
-  for (const x of [5.25, 8.2, 11.1, 14.75]) col(x, 0.25);
-  for (const z of [3.6, 6.75]) col(14.75, z);
-  // carport posts (carport under the main roof)
-  for (const z of [0.25, 4.0]) {
-    B.box("trim", 0.08, 0, z - 0.17, 0.42, 0.18, z + 0.17);
-    B.cyl("trim", 0.25, z, 0.12, 0.18, yW - 0.2, 14);
-    B.box("trim", 0.08, yW - 0.2, z - 0.17, 0.42, yW, z + 0.17);
-  }
-  B.box("trim", 0, yW - 0.25, 0.1, w, yW, 0.4); // perimeter beam over columns
-  B.box("trim", 0.1, yW - 0.25, 0.1, 0.4, yW, 8);
-  B.box("trim", w - 0.4, yW - 0.25, 0.1, w - 0.1, yW, 7.0);
-  B.railing(14.75, 0.45, 14.75, 3.4, FL, 0.85, "woodDark");
-  B.steps(7.4, 9.0, -0.9, FL);
-  B.car(2.5, 0.6);
-  // hip roof over the whole 15 × 12 box, carport included
+  for (const x of [5.25, 7.9, 10.6, 12.7, 14.75]) col(x, 0.25);
+  for (const z of [0.25, 3.7]) col(0.25, z, 0);
+  B.box("trim", 0, yW - 0.25, 0.1, w, yW, 0.4);
+  B.box("trim", 0.1, yW - 0.25, 0.1, 0.4, yW, 7.4);
+  B.railing(14.75, 0.45, 14.75, 2.25, FL, 0.85, "woodDark");
+  B.steps(8.45, 10.05, -0.9, FL);
+  B.car(2.5, 0.8);
   const pitch = (21 * Math.PI) / 180, ov = 0.7;
   const yEdge = yW + 0.15 - ov * Math.tan(pitch);
   B.hipRoof(-ov, -ov, w + ov, d + ov, yEdge, pitch);
   return {
     rooms: [
-      { name_key: "room_living", at: [7.2, 4.4] },
-      { name_key: "room_kitchenDining", at: [11.1, 5.4] },
-      { name_key: "room_master", at: [12.8, 8.6] },
-      { name_key: "room_bath", at: [9.7, 10.6] },
-      { name_key: "room_bed", at: [7.0, 9.8] },
-      { name_key: "room_bath", at: [4.3, 10.6] },
-      { name_key: "room_bed", at: [1.7, 9.8] },
-      { name_key: "room_corredor", at: [10.0, 1.2] },
-      { name_key: "room_carport", at: [2.5, 6.6] },
+      { name_key: "room_living", at: [7.4, 4.3] },
+      { name_key: "room_kitchenDining", at: [12.4, 4.4] },
+      { name_key: "room_master", at: [12.9, 8.9] },
+      { name_key: "room_masterBath", at: [12.6, 12.2] },
+      { name_key: "room_bed", at: [6.7, 10.2] },
+      { name_key: "room_bath", at: [9.4, 10.9] },
+      { name_key: "room_bed", at: [2.5, 10.2] },
+      { name_key: "room_corredor", at: [11.5, 1.2] },
+      { name_key: "room_carport", at: [2.5, 5.6] },
     ],
-    door: [8.2, -0.9],
+    floorY: [FL + 0.15],
+    door: [9.25, -0.9],
     pads: [],
     drive: { x0: 0.3, x1: 4.7, z1: 0 },
   };
 }
 
+/**
+ * Pacífico: ground floor 10 × 12 = 120 m² + upper floor 10 × 9 = 90 m² = 210 m² enclosed.
+ * A 5 × 6 flat-roofed carport stands beside it; the upper floor has a terrace on the
+ * ground floor's roof; deck and pool behind when the lot has room.
+ */
 function pacifico(B, rearSpace) {
-  const FL = 0.35, H1 = 2.9, w = 12, d = 10, dUp = 7.5;
+  const FL = 0.35, H1 = 2.9, x0 = 5, w = 15, d = 12, dUp = 9;
   const ySlab = FL + H1, yUp = ySlab + 0.3, H2 = 2.8, yTop = yUp + H2;
-  B.box("base", 5.4, 0, 0, w, FL - 0.02, d);
-  B.box("base", 0, 0, 6, 5.4, FL - 0.02, d);
-  B.box("concrete", 0, 0, 0, 5.4, 0.1, 6);
-  B.box("floor", 5.5, FL - 0.02, 1.4, w - 0.1, FL, d - 0.1);
-  B.box("floor", 0.1, FL - 0.02, 6.1, 5.5, FL, d - 0.1);
-  B.box("stone", 5.4, FL - 0.02, 0, w, FL, 1.4);
-  B.outline([[5.4, 1.4], [12, 1.4], [12, 10], [0, 10], [0, 6], [5.4, 6]], [
-    { open: [{ s: 0.7, w: 1.2, kind: "door", h: 2.6 }, { s: 2.8, w: 3.2, kind: "window", y: 0.8, h: 1.6 }] },
-    { open: [{ s: 0.7, w: 1.0, kind: "window" }, { s: 4.4, w: 2.4, kind: "glass", y: 0.3, h: 2.2 }] },
-    { open: [{ s: 0.6, w: 6.0, kind: "glass", h: 2.6 }, { s: 7.4, w: 2.0, kind: "window", y: 1.05, h: 1.1 }] },
-    { open: [{ s: 1.2, w: 1.2, kind: "window", y: 1.05, h: 1.1 }] },
-    { open: [{ s: 3.8, w: 0.9, kind: "door" }], mat: "wood" },
-    { open: [{ s: 1.4, w: 2.0, kind: "high", y: 1.6, h: 0.6 }], mat: "wood" },
+  // --- ground floor
+  B.box("base", x0, 0, 0, w, FL - 0.02, d);
+  B.box("floor", x0 + 0.1, FL - 0.02, 0.1, w - 0.1, FL, d - 0.1);
+  B.outline([[x0, 0], [w, 0], [w, d], [x0, d]], [
+    { open: [{ s: 1.4, w: 1.2, kind: "door", h: 2.6 }, { s: 4.4, w: 0.7, kind: "high" }, { s: 6.6, w: 2.8, kind: "window", y: 0.8, h: 1.6 }] },
+    { open: [{ s: 1.6, w: 1.2, kind: "window" }, { s: 6.0, w: 3.0, kind: "glass", y: 0.3, h: 2.2 }] },
+    { open: [{ s: 0.8, w: 5.6, kind: "glass", h: 2.6 }, { s: 6.8, w: 2.2, kind: "window", y: 1.05, h: 1.1 }] },
+    { open: [{ s: 1.6, w: 1.6, kind: "window", y: 1.05, h: 1.1 }, { s: 6.5, w: 0.9, kind: "door" }] },
   ], { y0: FL, h: H1, mat: "plasterWhite" });
-  const iw = (a, b, open = []) => B.wall({ a, b, y0: FL, h: H1, t: 0.12, mat: "interior", openings: open });
-  iw([8.0, 1.5], [8.0, 4.6], [{ s: 1.6, w: 0.9, kind: "open" }]);
-  iw([8.0, 4.6], [11.9, 4.6]);
-  iw([5.4, 6.0], [5.4, 9.9], [{ s: 0.8, w: 2.4, kind: "open" }]);
-  // stair in the entry hall
-  for (let i = 0; i < 11; i++) {
-    B.box("wood", 5.55, FL, 1.6 + i * 0.25, 6.6, FL + (i + 1) * 0.27, 1.6 + (i + 1) * 0.25);
-  }
-  // furniture
-  B.sofa(8.3, 5.2, 11.6, 6.1, FL, "z0");
-  B.sofa(11.0, 6.1, 11.9, 7.6, FL, "x1");
-  B.table(9.2, 6.6, 10.4, 7.3, FL, 0.42);
-  B.table(6.2, 7.6, 8.2, 8.6, FL);
-  B.counter(0.1, 9.3, 5.2, 9.9, FL);
-  B.counter(1.6, 7.2, 4.0, 8.0, FL);
-  B.table(9.0, 2.0, 10.8, 2.8, FL);
-  // carport posts (the upper floor spans the carport)
-  for (const [x, z] of [[0.08, 0.08], [5.2, 0.08]]) B.box("frameDark", x, 0.1, z, x + 0.14, ySlab, z + 0.14);
-  B.car(2.6, 0.9);
+  partitions(B, FL, H1, [
+    [[8.8, 0.1], [8.8, 4.0], [opening(0.9, 0.7), opening(2.6, 0.7)]], // hall | baths
+    [[8.8, 2.4], [11.0, 2.4]], // full bath | half bath
+    [[11.0, 0.1], [11.0, 4.0]], // baths | bedroom 4
+    [[8.8, 4.0], [14.9, 4.0], [opening(2.6, 0.9)]], // front rooms | living
+    [[8.0, 4.0], [8.0, 11.9], [opening(1.0, 5.0)]], // kitchen | living (open)
+  ]);
+  for (let i = 0; i < 11; i++) B.box("wood", 5.15, FL, 0.6 + i * 0.25, 6.15, FL + (i + 1) * 0.29, 0.6 + (i + 1) * 0.25);
+  B.sofa(9.6, 6.2, 12.8, 7.1, FL, "z0");
+  B.sofa(13.9, 6.2, 14.8, 8.8, FL, "x1");
+  B.table(10.6, 7.6, 11.8, 8.3, FL, 0.42);
+  B.table(9.2, 9.8, 11.2, 10.8, FL);
+  B.counter(5.1, 5.0, 5.7, 11.9, FL);
+  B.counter(6.4, 7.0, 7.4, 10.0, FL);
+  B.bed(12.4, 0.15, 14.2, 2.25, FL, "z0");
+  B.counter(9.0, 0.15, 10.8, 0.7, FL);
+  B.counter(9.0, 3.4, 10.0, 3.9, FL);
+  B.box("trim", 5.6, 2.7, -1.2, 8.2, 2.85, 0); // entry canopy
+  // carport: separate flat-roofed structure on slim posts
+  B.box("concrete", 0, 0, 0, x0, 0.1, 6);
+  for (const z of [0.1, 5.75]) B.box("frameDark", 0.1, 0.1, z, 0.25, 2.75, z + 0.15);
+  B.box("trim", 0, 2.75, -0.3, x0, 2.97, 6.0);
+  B.box("roofFlat", 0.1, 2.97, -0.2, x0 - 0.05, 2.99, 5.9);
+  B.car(2.6, 0.8);
 
-  // slab between floors (ground-floor ceiling) with a shading overhang at the back
-  B.box("trim", -0.15, ySlab, -0.15, w + 0.15, yUp, d + 0.9, "roof");
-  B.box("roofFlat", 0.1, yUp, dUp, w - 0.1, yUp + 0.02, d + 0.7, "upper");
-
-  // upper floor
-  B.box("floor", 0.1, yUp, 0.1, w - 0.1, yUp + 0.02, dUp - 0.1, "upper");
-  B.outline([[0, 0], [w, 0], [w, dUp], [0, dUp]], [
-    { open: [{ s: 0.8, w: 4.0, kind: "glass", y: 0.4, h: 2.0 }, { s: 6.6, w: 4.6, kind: "glass", y: 0.3, h: 2.2 }] },
-    { open: [{ s: 2.0, w: 1.2, kind: "window" }] },
-    { open: [{ s: 1.0, w: 4.5, kind: "glass" }, { s: 7.2, w: 1.6, kind: "window" }] },
-    { open: [{ s: 2.2, w: 1.0, kind: "high", y: 1.5, h: 0.6 }] },
-  ], { y0: yUp + 0.02, h: H2 - 0.02, mat: "plasterWhite", layer: "upper" });
-  // wood cladding panel and vertical louvres on the street facade
-  B.box("wood", 4.85, yUp, -0.06, 6.55, yTop, 0, "upper");
-  B.box("wood", 0.55, yUp + 0.25, -0.42, 5.05, yUp + 0.33, -0.08, "upper");
-  B.box("wood", 0.55, yTop - 0.2, -0.42, 5.05, yTop - 0.12, -0.08, "upper");
-  for (let x = 0.62; x < 5.0; x += 0.19) B.box("wood", x, yUp + 0.33, -0.36, x + 0.06, yTop - 0.2, -0.22, "upper");
-  // terrace glass railing on the ground-floor roof
+  // --- upper floor (layer "upper": hidden for the ground-floor plan)
+  B.layer = "upper";
+  B.box("trim", x0 - 0.15, ySlab, -0.15, w + 0.15, yUp, d + 0.6); // ground-floor ceiling slab
+  B.box("roofFlat", x0 + 0.1, yUp, dUp, w - 0.1, yUp + 0.02, d + 0.5); // roof terrace
+  B.box("floor", x0 + 0.1, yUp, 0.1, w - 0.1, yUp + 0.02, dUp - 0.1);
+  B.outline([[x0, 0], [w, 0], [w, dUp], [x0, dUp]], [
+    { open: [{ s: 3.0, w: 3.0, kind: "glass", y: 0.4, h: 2.0 }, { s: 6.7, w: 2.8, kind: "glass", y: 0.4, h: 2.0 }] },
+    { open: [{ s: 1.4, w: 1.2, kind: "window" }, { s: 6.4, w: 0.8, kind: "high", y: 1.5, h: 0.6 }] },
+    { open: [{ s: 2.8, w: 4.0, kind: "glass" }, { s: 8.0, w: 0.7, kind: "high" }] },
+    { open: [{ s: 1.4, w: 0.8, kind: "high", y: 1.5, h: 0.6 }, { s: 6.0, w: 1.2, kind: "window" }] },
+  ], { y0: yUp + 0.02, h: H2 - 0.02, mat: "plasterWhite" });
+  partitions(B, yUp + 0.02, H2 - 0.02, [
+    [[7.6, 0.1], [7.6, 4.0]], // hall | bedroom 2
+    [[11.3, 0.1], [11.3, 4.0]], // bedroom 2 | bedroom 3
+    [[7.6, 4.0], [14.9, 4.0], [opening(1.0), opening(4.6)]],
+    [[5.1, 5.2], [14.9, 5.2], [opening(0.9, 0.7), opening(3.4)]],
+    [[7.6, 5.2], [7.6, 8.9]], // shared bath | main bedroom
+    [[12.6, 5.2], [12.6, 8.9], [opening(0.6, 0.7)]], // main bedroom | its bath
+  ]);
+  B.bed(8.8, 0.15, 10.4, 2.2, yUp, "z0");
+  B.bed(12.5, 0.15, 14.1, 2.2, yUp, "z0");
+  B.bed(9.2, 6.8, 11.0, 8.85, yUp, "z1");
+  B.counter(5.15, 8.3, 7.4, 8.85, yUp);
+  B.counter(13.0, 8.3, 14.85, 8.85, yUp);
+  // street facade: timber louvres before bedroom 2, cladding over the stair hall
+  B.box("wood", x0, yUp, -0.06, 7.6, yTop, 0);
+  B.box("wood", 7.8, yUp + 0.25, -0.42, 11.2, yUp + 0.33, -0.08);
+  B.box("wood", 7.8, yTop - 0.2, -0.42, 11.2, yTop - 0.12, -0.08);
+  for (let x = 7.87; x < 11.15; x += 0.19) B.box("wood", x, yUp + 0.33, -0.36, x + 0.06, yTop - 0.2, -0.22);
+  // terrace glass railing
   const ry = yUp + 0.02;
-  B.box("glassRail", 0.1, ry, d + 0.72, w - 0.1, ry + 1.0, d + 0.76, "upper");
-  B.box("glassRail", -0.1, ry, dUp, -0.06, ry + 1.0, d + 0.74, "upper");
-  B.box("glassRail", w + 0.06, ry, dUp, w + 0.1, ry + 1.0, d + 0.74, "upper");
-  B.box("metal", -0.12, ry + 1.0, d + 0.7, w + 0.12, ry + 1.05, d + 0.78, "upper");
+  B.box("glassRail", x0 + 0.1, ry, d + 0.42, w - 0.1, ry + 1.0, d + 0.46);
+  B.box("glassRail", x0 - 0.1, ry, dUp, x0 - 0.06, ry + 1.0, d + 0.44);
+  B.box("glassRail", w + 0.06, ry, dUp, w + 0.1, ry + 1.0, d + 0.44);
+  B.box("metal", x0 - 0.12, ry + 1.0, d + 0.4, w + 0.12, ry + 1.05, d + 0.48);
+  B.layer = "main";
   // roof slab with deep overhangs
-  B.box("trim", -0.6, yTop, -1.0, w + 0.6, yTop + 0.28, dUp + 0.6, "roof");
-  B.box("roofFlat", -0.45, yTop + 0.28, -0.85, w + 0.45, yTop + 0.3, dUp + 0.45, "roof");
+  B.box("trim", x0 - 0.6, yTop, -1.0, w + 0.6, yTop + 0.28, dUp + 0.6, "roof");
+  B.box("roofFlat", x0 - 0.45, yTop + 0.28, -0.85, w + 0.45, yTop + 0.3, dUp + 0.45, "roof");
 
   const rooms = [
-    { name_key: "room_livingDining", at: [8.6, 7.6] },
-    { name_key: "room_kitchen", at: [2.7, 8.4] },
-    { name_key: "room_study", at: [10.0, 3.3] },
-    { name_key: "room_entry", at: [7.0, 2.6] },
-    { name_key: "room_carport", at: [2.7, 3.0] },
+    { name_key: "room_entry", at: [7.2, 2.0] },
+    { name_key: "room_bath", at: [9.9, 1.3] },
+    { name_key: "room_halfBath", at: [9.9, 3.2] },
+    { name_key: "room_bedStudy", at: [13.0, 3.1] },
+    { name_key: "room_livingDining", at: [11.0, 9.0] },
+    { name_key: "room_kitchen", at: [6.6, 8.4] },
+    { name_key: "room_carport", at: [2.5, 3.4] },
+    { name_key: "room_bed", at: [9.4, 3.0], floor: 1 },
+    { name_key: "room_bed", at: [13.2, 3.0], floor: 1 },
+    { name_key: "room_bath", at: [6.3, 7.0], floor: 1 },
+    { name_key: "room_master", at: [10.1, 6.0], floor: 1 },
+    { name_key: "room_masterBath", at: [13.8, 7.0], floor: 1 },
+    { name_key: "room_roofTerrace", at: [10.0, 10.7], floor: 1 },
   ];
-  // rear deck and pool, only where the lot leaves room behind the house
   if (rearSpace >= 3.2) {
     B.box("wood", 0, 0, d, w, FL - 0.05, d + 2.2);
     B.box("linen", 1.0, FL - 0.05, d + 0.6, 1.7, FL + 0.25, d + 2.0);
     B.box("linen", 2.1, FL - 0.05, d + 0.6, 2.8, FL + 0.25, d + 2.0);
-    rooms.push({ name_key: "room_terrace", at: [7.5, d + 1.1] });
+    rooms.push({ name_key: "room_terrace", at: [4.0, d + 1.1] });
   }
   if (rearSpace >= POOL_DEPTH) {
-    const px0 = 4.6, px1 = 11.6, pz0 = d + 2.2, pz1 = d + 5.8, e = 0.35;
+    const px0 = 7.6, px1 = 14.6, pz0 = d + 2.2, pz1 = d + 5.8, e = 0.35;
     B.box("poolEdge", px0, 0, pz0, px1, 0.3, pz0 + e);
     B.box("poolEdge", px0, 0, pz1 - e, px1, 0.3, pz1);
     B.box("poolEdge", px0, 0, pz0 + e, px0 + e, 0.3, pz1 - e);
@@ -768,7 +798,7 @@ function pacifico(B, rearSpace) {
     B.box("water", px0 + e, 0.05, pz0 + e, px1 - e, 0.22, pz1 - e);
     rooms.push({ name_key: "room_pool", at: [(px0 + px1) / 2, (pz0 + pz1) / 2] });
   }
-  return { rooms, door: [6.7, 0], pads: [], drive: { x0: 0.3, x1: 5.1, z1: 0 } };
+  return { rooms, floorY: [FL + 0.15, yUp + 0.17], door: [6.5, 0], pads: [], drive: { x0: 0.3, x1: 4.7, z1: 0 } };
 }
 
 /** Depth behind the footprint (m) that Pacífico needs for its deck + pool. */
@@ -784,7 +814,7 @@ const BUILDERS = { brisa, ceiba, pacifico };
 
 /**
  * Build a design as a THREE.Group in house-local metres (see the header).
- * opts.cutaway: start with roof and upper floor hidden. opts.kit: shared material kit
+ * opts.cutaway: start in plan view (roof hidden; upper floor hidden unless opts.floor = 1). opts.kit: shared material kit
  * (otherwise one is created and owned by the group: userData.ownKit). opts.rearSpace:
  * free depth behind the footprint, for Pacífico's deck and pool (default: plenty).
  */
@@ -802,10 +832,16 @@ export function buildHouse(THREE, designId, opts = {}) {
   const group = B.bake();
   group.name = `house-${designId}`;
   group.userData.design = designId;
-  group.userData.rooms = info.rooms;
+  group.userData.rooms = info.rooms.map((r) => ({ floor: 0, ...r }));
+  group.userData.floorY = info.floorY; // label height (house-local y) per floor
+  group.userData.floors = info.floorY.length;
   group.userData.site = { door: info.door, pads: info.pads, drive: info.drive };
   if (ownKit) group.userData.ownKit = kit;
-  if (opts.cutaway) for (const m of [...group.userData.roofParts, ...group.userData.upperParts]) m.visible = false;
+  if (opts.cutaway) {
+    // plan view: roof hidden; the upper floor stays only when showing the upper plan
+    for (const m of group.userData.roofParts) m.visible = false;
+    if (!opts.floor) for (const m of group.userData.upperParts) m.visible = false;
+  }
   return group;
 }
 

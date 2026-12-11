@@ -59,3 +59,18 @@ test("fitDesign rejects a lot one metre too narrow for Pacífico's side setbacks
   };
   eq(fitDesign(lot, p).ok, false);
 });
+
+test("enclosed areas: each design's enclosed rectangles sum to its card m² and sit in the footprint", () => {
+  eq(DESIGNS.length, 3, "three designs");
+  for (const d of DESIGNS) {
+    assert(Array.isArray(d.enclosed) && d.enclosed.length === d.storeys, `${d.id} one enclosed list per storey`);
+    let sum = 0;
+    for (const floor of d.enclosed) {
+      for (const [x0, z0, x1, z1] of floor) {
+        assert(x0 >= 0 && z0 >= 0 && x1 <= d.footprint.w + 1e-9 && z1 <= d.footprint.d + 1e-9, `${d.id} rect inside footprint`);
+        sum += (x1 - x0) * (z1 - z0);
+      }
+    }
+    near(sum, d.area_m2, 1e-6, `${d.id} enclosed m²`);
+  }
+});
