@@ -1,0 +1,61 @@
+import { test, assert, eq, near } from "./harness.js";
+import { DESIGNS, fitDesign, SETBACKS } from "../js/houses.js";
+
+const lot2030 = {
+  id: "t-1", block: "T", number: "1", kind: "residential",
+  polygon: [[0, 0], [20, 0], [20, 30], [0, 30]], centroid: [10, 15],
+  frontage: { street: "Calle Test", a: [0, 0], b: [20, 0] },
+};
+
+test("DESIGNS: brisa, ceiba, pacifico with the specified programme", () => {
+  eq(DESIGNS.map((d) => d.id), ["brisa", "ceiba", "pacifico"]);
+  const [b, c, p] = DESIGNS;
+  eq([b.beds, b.baths, b.parking, b.storeys], [2, 1, 1, 1]);
+  eq([c.beds, c.baths, c.parking, c.storeys], [3, 2, 2, 1]);
+  eq([p.beds, p.baths, p.parking, p.storeys], [4, 3.5, 2, 2]);
+  near(b.area_m2, 85, 5); near(c.area_m2, 140, 5); near(p.area_m2, 210, 5);
+});
+
+test("setbacks are front 5.0, sides 1.5, rear 3.0", () => {
+  eq(SETBACKS, { front: 5.0, side: 1.5, rear: 3.0 });
+});
+
+test("every footprint fits the 17×22 buildable area of a 20×30 lot", () => {
+  eq(DESIGNS.length, 3, "three designs");
+  for (const d of DESIGNS) {
+    assert(d.footprint.w <= 17 && d.footprint.d <= 22, `${d.id} ${JSON.stringify(d.footprint)}`);
+  }
+});
+
+test("fitDesign ok for all three designs on a 20×30 lot", () => {
+  eq(DESIGNS.length, 3, "three designs");
+  for (const d of DESIGNS) {
+    const r = fitDesign(lot2030, d);
+    assert(r.ok, `${d.id} should fit`);
+    // Centred laterally, front edge at the 5 m setback.
+    near(r.offset[0] + d.footprint.w / 2, 10, 0.3, `${d.id} centred`);
+    near(r.offset[1], 5, 0.3, `${d.id} front setback`);
+    assert(r.frame && r.frame.width > 0, "returns the frame");
+  }
+});
+
+test("fit rejects tiny triangle", () => {
+  const tri = {
+    id: "t-2", block: "T", number: "2", kind: "residential",
+    polygon: [[0, 0], [8, 0], [0, 8]], centroid: [8 / 3, 8 / 3],
+    frontage: { street: "Calle Test", a: [0, 0], b: [8, 0] },
+  };
+  eq(DESIGNS.length, 3, "three designs");
+  for (const d of DESIGNS) eq(fitDesign(tri, d).ok, false, d.id);
+});
+
+test("fitDesign rejects a lot one metre too narrow for Pacífico's side setbacks", () => {
+  const p = DESIGNS.find((d) => d.id === "pacifico");
+  const w = p.footprint.w + 2 * 1.5 - 1;
+  const lot = {
+    ...lot2030,
+    polygon: [[0, 0], [w, 0], [w, 30], [0, 30]],
+    frontage: { street: "x", a: [0, 0], b: [w, 0] },
+  };
+  eq(fitDesign(lot, p).ok, false);
+});
