@@ -111,9 +111,31 @@ class TestSite(unittest.TestCase):
     def test_commercial(self):
         ids = {l["id"] for l in self.com}
         for i in range(1, 29):
-            self.assertIn("l-%d" % i, ids)
+            self.assertIn("com-%d" % i, ids)
         for l in self.com:
             self.assertEqual(l["block"], "L")
+            self.assertEqual(l["id"], "com-" + l["number"])
+        # Poligono L keeps the plain block scheme; no collision with com-n
+        res_l = {l["id"] for l in self.res if l["block"] == "L"}
+        self.assertEqual(res_l, {"l-%d" % i for i in range(1, 29)})
+        for l in self.res:
+            self.assertEqual(l["id"], "%s-%s" % (l["block"].lower(), l["number"]))
+
+    def test_streets_inside_perimeter(self):
+        per = self.site["perimeter"]
+
+        def inside(p):
+            return point_in_poly(p, per) or min(
+                seg_point_dist(p, per[i], per[(i + 1) % len(per)])[0]
+                for i in range(len(per))) <= 0.05
+
+        for st in self.site["streets"]:
+            pts = st["polygon"] + st["centerline"]
+            for c in st.get("culdesacs", []):
+                pts += c["polygon"] + [c["center"]]
+            for p in pts:
+                self.assertTrue(inside(p), "%s vertex %s outside the site" % (st["name"], p))
+        self.assertTrue(any(st.get("culdesacs") for st in self.site["streets"]))
 
     def test_frontage(self):
         ok = [l for l in self.res if l["frontage"]["street"] in ALLOWED_STREETS]

@@ -1,10 +1,23 @@
 """Build viewer/data/site.json from the plan PDF.
 
-    python -I pipeline/build_site.py     (or: python -m pipeline.build_site)
+Official command (from the repository root):
 
-`python -I -m pipeline.build_site` cannot find the package: -I keeps the
-current directory off sys.path. Run as a script, the repository root is put
-on sys.path below.
+    C:/Users/zgta/AppData/Local/Python/bin/python -I pipeline/build_site.py [--svg out.svg]
+
+It writes viewer/data/site.json and prints the validation summary; --svg also
+writes a debug drawing of the extracted lots. (`python -I -m
+pipeline.build_site` cannot work: -I keeps the current directory off
+sys.path. Run as a script, this module puts the repository root on sys.path
+itself.)
+
+Lot ids: residential "<block>-<n>" (e.g. "a-12", "l-3"); commercial lots
+L-1..L-28 are "com-<n>" (block "L", kind "commercial").
+
+Streets: every polygon and centre line is clipped to the site perimeter. A
+street end with a cul-de-sac turnaround circle on the drawing carries
+"culdesacs": [{"center": [x, y], "r": R, "polygon": [...]}], the polygon
+being the flattened circle clipped to the perimeter. Calle Marginal runs
+outside the perimeter: only its 1.5 m in-site sidewalk strip remains.
 
 Lots are reconstructed as planar faces (pipeline.faces) of the boundary line
 work: layer "0" (lot and street lines, minus the 45-degree hatching), layer
@@ -56,6 +69,7 @@ MARGINAL_VERTICES = range(19, 25)   # perimeter vertices 19..24 front the highwa
 MARGINAL_SIDEWALK = 1.5  # lot fronts sit 1.5 m inside the perimeter on the highway
 END_ZONE = 12.0          # street ends: bulb / hammerhead region beyond the centre line
 END_WIDEN = 3.5          # hammerhead notches are 3 m deep, bulbs ~2 m wider
+CULDESAC_R = 8.0         # turnaround right-of-way radius (curb R 6.50 + 1.50)
 BULB_RADIUS = 12.0       # lot edges this close to a centre-line end face its bulb
 EXTEND_MAX = 3.5         # m; a strip edge may stop this short of the line it meets
 
@@ -343,21 +357,77 @@ class Site:
         self.marginal = offset_polyline(line, sign * mid)
         self.marginal_edges = list(zip(line, line[1:]))
 
-    def street_records(self):
-        recs = []
+    def culdesacs(self):
+        """Turnaround circles: arcs in layer 0 of the right-of-way radius
+        (8.00 m: curb radius 6.50 + 1.50 sidewalk) centred on a street's
+        centre line just beyond one of its ends. -> {street name: [centre]}"""
+        u, n = frame(EW_ANGLE)
+        arcs = []
+        for path in self.page.layers["0"].paths:
+            if len(path) < 5:
+                continue
+            pts = [self.m(p) for p in path]
+            c = _circle3(pts[0], pts[len(pts) // 2], pts[-1])
+            if c and abs(c[1] - CULDESAC_R) < 0.15 and all(
+                    abs(math.dist(c[0], q) - c[1]) < 0.15 for q in pts):
+                arcs.append(c[0])
+        out = defaultdict(list)
         for st in self.ew:
             if st["name"] is None:
                 continue
-            recs.append({"name": st["name"],
-                         "polygon": buffer_polyline(st["centerline"], st["width"]),
-                         "centerline": st["centerline"], "width": st["width"]})
-        recs.append({"name": "Boulevard Polanco",
-                     "polygon": buffer_polyline(self.blvd["centerline"], BLVD_WIDTH),
-                     "centerline": self.blvd["centerline"], "width": BLVD_WIDTH})
-        w = MARGINAL_WIDTH + MARGINAL_SIDEWALK
-        recs.append({"name": "Calle Marginal",
-                     "polygon": buffer_polyline(self.marginal, w),
-                     "centerline": self.marginal, "width": w})
+            for end in st["centerline"]:
+                near = [c for c in arcs if math.dist(c, end) < 12
+                        and abs(dot(c, n) - st["off"]) < 1.0]
+                if near:
+                    cx = sum(c[0] for c in near) / len(near)
+                    cy = sum(c[1] for c in near) / len(near)
+                    out[st["name"]].append((cx, cy))
+        return out
+
+    def street_records(self):
+        """Street geometry clipped to the site perimeter."""
+        per = self.per
+        bulbs = self.culdesacs()
+        recs = []
+
+        def rec(name, poly, line, width):
+            r = {"name": name, "polygon": clip_to_convex(per, poly),
+                 "centerline": clip_line(line, per), "width": width}
+            if bulbs.get(name):
+                r["culdesacs"] = [
+                    {"center": c, "r": CULDESAC_R,
+                     "polygon": clip_to_convex(per, circle_poly(c, CULDESAC_R))}
+                    for c in bulbs[name]]
+            recs.append(r)
+
+        for st in self.ew:
+            if st["name"] is None:
+                continue
+            rec(st["name"], buffer_polyline(st["centerline"], st["width"]),
+                st["centerline"], st["width"])
+        rec("Boulevard Polanco", buffer_polyline(self.blvd["centerline"], BLVD_WIDTH),
+            self.blvd["centerline"], BLVD_WIDTH)
+        # Calle Marginal: the roadway is outside the perimeter; the site holds
+        # its 1.5 m sidewalk between the commercial lot fronts and the perimeter
+        line = [p for p, _ in self.marginal_edges] + [self.marginal_edges[-1][1]]
+        sign = 1 if faces.signed_area(per) > 0 else -1          # inward
+        i0, i1 = MARGINAL_VERTICES[0] - 1, MARGINAL_VERTICES[-1] - 1
+        before = (per[i0 - 1], per[i0])                        # side 18-19
+        after = (per[i1], per[(i1 + 1) % len(per)])             # side 24-25
+
+        def inset(d):
+            # offset, with both ends slid along the neighbouring perimeter sides
+            q = offset_polyline(line, sign * d)
+            q[0] = _line_cross(q[0], q[1], *before)
+            q[-1] = _line_cross(q[-2], q[-1], *after)
+            return q
+
+        poly = line + inset(MARGINAL_SIDEWALK)[::-1]
+        if faces.signed_area(poly) < 0:
+            poly.reverse()
+        recs.append({"name": "Calle Marginal", "polygon": poly,
+                     "centerline": inset(MARGINAL_SIDEWALK / 2),
+                     "width": MARGINAL_SIDEWALK})
         return recs
 
     def frontage(self, poly, kind):
@@ -422,6 +492,86 @@ class Site:
         d = (d[1][0] - d[0][0], d[1][1] - d[0][1])
         pts = sorted((p for e in segs for p in e), key=lambda p: dot(p, d))
         return name, pts[0], pts[-1]
+
+
+def _circle3(a, b, c):
+    """Circle through three points -> (centre, radius) or None."""
+    ax, ay = a
+    bx, by = b
+    cx, cy = c
+    d = 2 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by))
+    if abs(d) < 1e-9:
+        return None
+    ux = ((ax * ax + ay * ay) * (by - cy) + (bx * bx + by * by) * (cy - ay)
+          + (cx * cx + cy * cy) * (ay - by)) / d
+    uy = ((ax * ax + ay * ay) * (cx - bx) + (bx * bx + by * by) * (ax - cx)
+          + (cx * cx + cy * cy) * (bx - ax)) / d
+    return (ux, uy), math.dist((ux, uy), a)
+
+
+def circle_poly(c, r, n=32):
+    return [(c[0] + r * math.cos(2 * math.pi * i / n), c[1] + r * math.sin(2 * math.pi * i / n))
+            for i in range(n)]
+
+
+def clip_to_convex(subject, clip):
+    """Sutherland-Hodgman: the part of `subject` (any simple polygon, here
+    the site perimeter) inside the convex polygon `clip`. Every output vertex
+    is a subject vertex or lies on a subject edge."""
+    if faces.signed_area(clip) < 0:
+        clip = clip[::-1]
+    out = list(subject)
+    for i in range(len(clip)):
+        a, b = clip[i], clip[(i + 1) % len(clip)]
+        inside = lambda p: (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]) >= 0
+        src, out = out, []
+        for j in range(len(src)):
+            p, q = src[j - 1], src[j]
+            if inside(q):
+                if not inside(p):
+                    out.append(_line_cross(p, q, a, b))
+                out.append(q)
+            elif inside(p):
+                out.append(_line_cross(p, q, a, b))
+        if not out:
+            return []
+    if faces.signed_area(out) < 0:
+        out.reverse()
+    return out
+
+
+def _line_cross(p, q, a, b):
+    """Point where segment p-q crosses the infinite line a-b."""
+    dx, dy = q[0] - p[0], q[1] - p[1]
+    ex, ey = b[0] - a[0], b[1] - a[1]
+    den = dx * ey - dy * ex
+    t = ((a[0] - p[0]) * ey - (a[1] - p[1]) * ex) / den
+    return (p[0] + t * dx, p[1] + t * dy)
+
+
+def clip_line(line, poly):
+    """Longest piece of the segment line[0]-line[-1] that lies inside poly."""
+    a, b = line[0], line[-1]
+    ts = [0.0, 1.0]
+    for i in range(len(poly)):
+        c, d = poly[i], poly[(i + 1) % len(poly)]
+        rx, ry = b[0] - a[0], b[1] - a[1]
+        sx, sy = d[0] - c[0], d[1] - c[1]
+        den = rx * sy - ry * sx
+        if den == 0:
+            continue
+        t = ((c[0] - a[0]) * sy - (c[1] - a[1]) * sx) / den
+        u = ((c[0] - a[0]) * ry - (c[1] - a[1]) * rx) / den
+        if 0 < t < 1 and 0 <= u <= 1:
+            ts.append(t)
+    ts.sort()
+    at = lambda t: (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)
+    best = None
+    for t0, t1 in zip(ts, ts[1:]):
+        if t1 - t0 > 1e-9 and point_in_poly(at((t0 + t1) / 2), poly):
+            if best is None or t1 - t0 > best[1] - best[0]:
+                best = (t0, t1)
+    return [at(best[0]), at(best[1])] if best else []
 
 
 def bridge_dashes(paths, max_gap=15.0, max_angle=15.0):
@@ -555,7 +705,7 @@ def build(page=None, geo=None, overrides=None):
             continue
         if com:
             block, number, kind = "L", com.group(1), "commercial"
-            lid = "l-" + number
+            lid = "com-" + number
         else:
             key = band_of(p)
             block = blocks.get(key)
@@ -563,7 +713,7 @@ def build(page=None, geo=None, overrides=None):
             if block is None:
                 report["unresolved"].append("lot %s at %s: no block (band %s)" % (s, rpt(p), key))
                 continue
-            lid = ("pl-" if block == "L" else block.lower() + "-") + number
+            lid = block.lower() + "-" + number
         fkey = frozenset(face)
         if fkey in seen_faces:
             report["unresolved"].append("%s shares a face with %s" % (lid, seen_faces[fkey]))
@@ -802,9 +952,14 @@ def finalize(data):
     out["meta"] = dict(data["meta"], bbox=[r2(v) for v in data["meta"]["bbox"]])
     out["perimeter"] = rpoly(data["perimeter"])
     out["lots"] = lots
-    out["streets"] = [{"name": s["name"], "polygon": rpoly(s["polygon"]),
-                       "centerline": [rpt(p) for p in s["centerline"]], "width": s["width"]}
-                      for s in data["streets"]]
+    out["streets"] = []
+    for s in data["streets"]:
+        st = {"name": s["name"], "polygon": rpoly(s["polygon"]),
+              "centerline": [rpt(p) for p in s["centerline"]], "width": s["width"]}
+        if s.get("culdesacs"):
+            st["culdesacs"] = [{"center": rpt(c["center"]), "r": c["r"],
+                                "polygon": rpoly(c["polygon"])} for c in s["culdesacs"]]
+        out["streets"].append(st)
     out["green"] = [{"name": g["name"], "kind": g["kind"], "area_m2": g["area_m2"],
                      "polygon": rpoly(g["polygon"])} for g in data["green"]]
     out["social"] = [{"name": s["name"], "area_m2": s["area_m2"],
@@ -847,7 +1002,9 @@ def summary(data, report, site=None):
     if site is not None:
         for g in site_green_info(site, data):
             lines.append(g)
-    lines.append("streets: %s" % ", ".join(s["name"] for s in data["streets"]))
+    lines.append("streets: %s" % ", ".join(
+        s["name"] + (" (%d cul-de-sac)" % len(s["culdesacs"]) if s.get("culdesacs") else "")
+        for s in data["streets"]))
     for msg in report["unresolved"]:
         lines.append("UNRESOLVED " + msg)
     for msg in report["warnings"]:
@@ -887,6 +1044,8 @@ def debug_svg(data, path, scale=2.0):
         out.append('<polygon points="%s" fill="#ddd"/>' % pts(data["highway"]["polygon"]))
     for st in data["streets"]:
         out.append('<polygon points="%s" fill="#eee" stroke="#ccc"/>' % pts(st["polygon"]))
+        for c in st.get("culdesacs", []):
+            out.append('<polygon points="%s" fill="#eee" stroke="#ccc"/>' % pts(c["polygon"]))
     for g in data["green"]:
         out.append('<polygon points="%s" fill="#c8f0c8" stroke="#6a6"/>' % pts(g["polygon"]))
     for g in data["social"]:
