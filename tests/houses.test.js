@@ -1,5 +1,5 @@
 import { test, assert, eq, near } from "./harness.js";
-import { DESIGNS, fitDesign, SETBACKS } from "../js/houses.js";
+import { DESIGNS, fitDesign, SETBACKS, designStats } from "../js/houses.js";
 
 const lot2030 = {
   id: "t-1", block: "T", number: "1", kind: "residential",
@@ -73,4 +73,30 @@ test("enclosed areas: each design's enclosed rectangles sum to its card m² and 
     }
     near(sum, d.area_m2, 1e-6, `${d.id} enclosed m²`);
   }
+});
+
+test("designStats on a 600 m² lot: built area, rooms, coverage and garden left, per design", () => {
+  const lot = { ...lot2030, area_m2: 600 };
+  const by = Object.fromEntries(DESIGNS.map((d) => [d.id, designStats(lot, d)]));
+  // Brisa: 85 enclosed + 10 × 2 porch = 105 m² under roof
+  eq(by.brisa, { built: 85, beds: 2, baths: 1, parking: 1, footprint: 105, coveragePct: 17.5, garden: 495 });
+  // Ceiba: 140 enclosed + 10 × 2.4 corredor + 5 × 7.4 carport = 201 m² under the hip roof
+  eq(by.ceiba, { built: 140, beds: 3, baths: 2, parking: 2, footprint: 201, coveragePct: 33.5, garden: 399 });
+  // Pacífico: 120 ground floor + 5 × 6 carport = 150 m² (the upper floor sits on the ground floor)
+  eq(by.pacifico, { built: 210, beds: 4, baths: 3.5, parking: 2, footprint: 150, coveragePct: 25, garden: 450 });
+});
+
+test("designStats: footprint is the ground-floor enclosed area plus roofed porch/corredor/carport", () => {
+  for (const d of DESIGNS) {
+    const ground = d.enclosed[0].reduce((s, [x0, z0, x1, z1]) => s + (x1 - x0) * (z1 - z0), 0);
+    const st = designStats({ ...lot2030, area_m2: 1000 }, d);
+    eq(st.footprint > ground, true, `${d.id} roofed outdoor space counted`);
+    eq(st.footprint <= d.footprint.w * d.footprint.d, true, `${d.id} within the footprint rectangle`);
+  }
+});
+
+test("designStats on an odd lot area: coverage to one decimal, garden whole m²", () => {
+  const st = designStats({ ...lot2030, area_m2: 601.3 }, DESIGNS[0]);
+  eq(st.coveragePct, 17.5); // 105 / 601.3 = 17.46 %
+  eq(st.garden, 496); // 601.3 − 105 = 496.3
 });

@@ -44,6 +44,37 @@ export const DESIGNS = [
   },
 ];
 
+const rectArea = ([x0, z0, x1, z1]) => (x1 - x0) * (z1 - z0);
+
+/**
+ * Ground the design covers under a roof: the ground-floor enclosed rooms plus the roofed
+ * porch, corredor and carport (Ceiba's carport is its front-left notch). Pacífico's upper
+ * floor sits on its ground floor, so it adds nothing.
+ */
+export function coveredArea(design) {
+  let a = design.enclosed[0].reduce((s, r) => s + rectArea(r), 0);
+  for (const k of ["porch", "corredor", "notch", "carport"]) if (design[k]) a += design[k].w * design[k].d;
+  return Math.round(a * 100) / 100;
+}
+
+/**
+ * Facts for one design on THIS lot. built: enclosed m² (the card's figure); footprint: m²
+ * under a roof (coveredArea); coveragePct: footprint / lot area, one decimal; garden:
+ * lot area − footprint, whole m².
+ */
+export function designStats(lot, design) {
+  const footprint = coveredArea(design);
+  return {
+    built: design.area_m2,
+    beds: design.beds,
+    baths: design.baths,
+    parking: design.parking,
+    footprint,
+    coveragePct: Math.round((footprint / lot.area_m2) * 1000) / 10,
+    garden: Math.round(lot.area_m2 - footprint),
+  };
+}
+
 /**
  * Fit a design on a lot. The house plus its setback envelope
  * ([x − side, x + w + side] × [y − front, y + d + rear]) must lie inside the lot.
