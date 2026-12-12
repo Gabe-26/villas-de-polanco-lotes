@@ -11,6 +11,12 @@
 // Rendering is on demand: the loop runs only while the camera moves or something animates.
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
+import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
+import { GTAOPass } from "three/addons/postprocessing/GTAOPass.js";
+import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
+import { realismTier, loadRealism } from "./realism.js";
+import { foliageKit } from "./foliage.js";
 import { DESIGNS, fitDesign, buildHouse, disposeHouse, materialKit, POOL_DEPTH } from "./houses.js";
 import { sunPosition, frontageFrame, toLocal, toWorld, centroid } from "./geo.js";
 import { makeTextures } from "./textures.js";
@@ -113,10 +119,30 @@ export function createScene(container, site, opts = {}) {
   scene.add(hemi, sun, sun.target);
   scene.fog = new THREE.Fog(0xe2e6e1, 60, 680);
 
+  // ---------------------------------------------------------------- realism tier
+  // hq: photographic materials, HDR sky light, sky photo; plus ambient occlusion on
+  // larger screens. lite: the procedural look (weak phones, or ?lite).
+  let tier = opts.tier || realismTier(renderer);
+  let real = null;
+  const ready = tier === "hq"
+    ? loadRealism(renderer, opts.onAssetProgress).then((r) => { real = r; }).catch((err) => { console.warn("realism assets", err); tier = "lite"; })
+    : Promise.resolve();
+  let composer = null, gtao = null;
+  if (tier === "hq" && !mobile && !new URLSearchParams(location.search).has("noao")) {
+    const rt = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 });
+    composer = new EffectComposer(renderer, rt);
+    composer.addPass(new RenderPass(scene, camera));
+    gtao = new GTAOPass(scene, camera, 1, 1);
+    gtao.blendIntensity = 0.85;
+    gtao.updateGtaoMaterial({ radius: 0.9, distanceExponent: 1.4, thickness: 1.2, scale: 1.0, samples: 12 });
+    gtao.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 6, rings: 2, samples: 12 });
+    composer.addPass(gtao);
+    composer.addPass(new OutputPass());
+  }
   // ---------------------------------------------------------------- state
   const S = {
     lot: null, frame: null, fits: null, design: null, hour: opts.hour ?? 15.5,
-    view: "orbit", cutaway: false, floor: 0, insets: { top: 0, right: 0, bottom: 0, left: 0 },
+    view: "orbit", cutaway: false, floor: 0, photo: false, insets: { top: 0, right: 0, bottom: 0, left: 0 },
     tex: null, kit: null, env: null, sky: null, envRT: null,
     holder: null, house: null, garden: null, labels: [],
     centre: [0, 0], houseCentre: [0, 0], sunDir: new THREE.Vector3(0, 1, 0),
@@ -142,7 +168,9 @@ export function createScene(container, site, opts = {}) {
     if (busy || moved || anims.size) kick();
   }
   function renderNow() {
-    renderer.render(scene, camera);
+    if (S.photo) return; // a photo render owns the canvas
+    if (composer) composer.render();
+    else renderer.render(scene, camera);
     updateLabels();
   }
   function run(dur, fn, { ease = easeInOut, done } = {}) {
@@ -192,8 +220,10 @@ export function createScene(container, site, opts = {}) {
     camera.updateProjectionMatrix();
   }
   function resize() {
+    if (S.photo) return; // the tracer owns the canvas size until the photo ends
     const [w, h] = size();
     renderer.setSize(w, h);
+    if (composer) composer.setSize(w, h);
     applyView(viewFov(S.view));
     if (S.lot) renderNow();
   }
@@ -212,14 +242,27 @@ export function createScene(container, site, opts = {}) {
     hemi.color.copy(pal.hemiSky);
     hemi.groundColor.copy(pal.hemiGround);
     hemi.intensity = 0.32 + 0.2 * Math.min(1, Math.max(0, el / 45));
-    scene.fog.color.copy(pal.horizon);
+    if (real) {
+      // turn the sky photo (and its light) so its sun stands where our sun is
+      const phiSun = Math.atan2(S.sunDir.z, S.sunDir.x);
+      const th = real.sunPhi - phiSun;
+      scene.backgroundRotation.set(0, th, 0);
+      scene.environmentRotation.set(0, th, 0);
+      const k = Math.max(0, Math.min(1, (el - 2) / 40));
+      scene.environmentIntensity = 0.35 + 0.45 * k;
+      scene.backgroundIntensity = 0.55 + 0.45 * k;
+      hemi.intensity = 0.05;
+      sun.intensity = pal.sunI * 0.9;
+    } else {
+      scene.fog.color.copy(pal.horizon);
+    }
     // the shadow frustum (±34 m) follows the house, which can sit far from a big lot's centroid
     const hc = S.houseCentre || S.centre;
     const c = new THREE.Vector3(hc[0], 0, -hc[1]);
     sun.target.position.copy(c);
     sun.position.copy(c).addScaledVector(S.sunDir, 160);
     sun.target.updateMatrixWorld();
-    if (S.sky) paintSky(S.sky, pal, S.sunDir);
+    if (S.sky && !real) paintSky(S.sky, pal, S.sunDir);
   }
 
   function buildEnvMap() {
@@ -444,16 +487,32 @@ export function createScene(container, site, opts = {}) {
     labelLayer.classList.toggle("is-on", cutaway);
     S.view = "orbit";
     S.tex = makeTextures(THREE, { anisotropy: Math.min(8, renderer.capabilities.getMaxAnisotropy()) });
+    if (real) S.tex.pbr = real.tex;
     S.kit = materialKit(THREE, S.tex, ENV_MATS);
+    S.kit.hq = !!real;
+    if (real) {
+      if (!S.foliage) S.foliage = foliageKit(THREE, Math.min(8, renderer.capabilities.getMaxAnisotropy()));
+      S.kit.foliage = S.foliage;
+    }
     S.env = buildEnvironment(THREE, S.kit, site, lot);
     scene.add(S.env.group);
     S.sky = makeSky(THREE, S.kit);
-    applySun();
-    S.envRT = buildEnvMap();
+    if (real) {
+      S.sky.visible = false;
+      scene.background = real.background;
+      scene.environment = real.envRT.texture;
+      scene.fog.color.setRGB(...real.horizon, THREE.SRGBColorSpace);
+      scene.fog.near = 140; scene.fog.far = 1300;
+      renderer.toneMappingExposure = 1.12;
+      applySun();
+    } else {
+      applySun();
+      S.envRT = buildEnvMap();
+      scene.environment = S.envRT.texture;
+      scene.environmentIntensity = 0.42;
+    }
     scene.add(S.sky);
     S.sky.position.set(S.centre[0], 0, -S.centre[1]);
-    scene.environment = S.envRT.texture;
-    scene.environmentIntensity = 0.42;
     const chosen = S.fits[designId] && S.fits[designId].ok ? designId : (DESIGNS.find((d) => S.fits[d.id].ok) || {}).id || null;
     place(chosen, { grow: false });
     applyView(viewFov("orbit"));
@@ -530,6 +589,44 @@ export function createScene(container, site, opts = {}) {
     if (S.lot) renderNow();
   }
 
+  /**
+   * "Foto realista": path-trace the current view full-frame (no panel offsets). Returns
+   * {done: Promise<dataURL|null>, stop(), cancel()}; call endPhoto() afterwards.
+   */
+  function photo(o = {}) {
+    if (!S.lot || !real || S.photo) return null;
+    S.photo = true;
+    if (raf) cancelAnimationFrame(raf);
+    raf = 0;
+    for (const a of [...anims]) if (a.camera) anims.delete(a);
+    controls.enabled = false;
+    const [w, h] = size();
+    camera.clearViewOffset();
+    camera.aspect = w / h;
+    camera.fov = baseFov;
+    camera.updateProjectionMatrix();
+    let job = null, stopReq = false, cancelReq = false;
+    const done = import("./photo.js").then(({ tracePhoto }) => {
+      if (cancelReq) return null;
+      job = tracePhoto(renderer, scene, camera, { ...o, env: real.hdr });
+      if (stopReq) job.stop();
+      return job.done;
+    });
+    return {
+      done,
+      stop() { stopReq = true; if (job) job.stop(); },
+      cancel() { cancelReq = true; if (job) job.cancel(); },
+    };
+  }
+
+  function endPhoto() {
+    if (!S.photo) return;
+    S.photo = false;
+    controls.enabled = true;
+    applyView();
+    if (S.lot) renderNow();
+  }
+
   function relabel() {
     for (const L of S.labels) L.el.textContent = label(L.el.dataset.key);
   }
@@ -544,6 +641,7 @@ export function createScene(container, site, opts = {}) {
     if (S.sky) { disposeTree(S.sky); S.sky = null; }
     if (S.envRT) { S.envRT.dispose(); S.envRT = null; }
     scene.environment = null;
+    scene.background = null;
     if (S.kit) { S.kit.dispose(); S.kit = null; }
     if (S.tex) { S.tex.dispose(); S.tex = null; }
     S.lot = null;
@@ -553,6 +651,9 @@ export function createScene(container, site, opts = {}) {
   function dispose() {
     close();
     alive = false;
+    if (real) { real.dispose(); real = null; }
+    if (S.foliage) { S.foliage.dispose(); S.foliage = null; }
+    if (composer) { composer.dispose(); gtao.dispose(); }
     ro.disconnect();
     controls.dispose();
     renderer.dispose();
@@ -563,7 +664,10 @@ export function createScene(container, site, opts = {}) {
   return {
     supported: true,
     canvas,
-    open, setDesign, setHour, setView, setCutaway, setFloor, setInsets, relabel, close, dispose,
+    ready,
+    get tier() { return tier; },
+    open, setDesign, setHour, setView, setCutaway, setFloor, setInsets, relabel, close, dispose, photo, endPhoto,
+    get canPhoto() { return !!real; },
     get design() { return S.design; },
     get floors() { return S.house ? S.house.userData.floors : 1; },
     get view() { return S.view; },

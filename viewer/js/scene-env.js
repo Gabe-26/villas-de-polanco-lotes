@@ -4,16 +4,17 @@
 import { pointInPolygon, distToPolygon, distToSegment, toLocal, toWorld, frontageFrame, centroid } from "./geo.js";
 import { fitDesign } from "./houses.js";
 import { Builder, polyGeo, mergeGeometries } from "./houses-build.js";
+import { palmParts, treeParts, shrubParts } from "./foliage.js";
 
 export const ENV_MATS = {
   field: { color: 0xf2f0e2, map: "field", roughness: 1 },
   lawn: { color: 0xffffff, map: "lawn", roughness: 0.95 },
-  lawnLot: { color: 0xe9ecc9, map: "field", roughness: 1 },
+  lawnLot: { color: 0xeef2dc, map: "lawn", roughness: 1 },
   park: { color: 0xcfdcae, map: "lawn", roughness: 1 },
   wild: { color: 0x9fa673, map: "field", roughness: 1 },
   hedge: { color: 0x86ad62, map: "lawn", roughness: 1 },
   asphalt: { color: 0xffffff, map: "asphalt", roughness: 0.92 },
-  sidewalk: { color: 0xffffff, map: "concrete", roughness: 0.9 },
+  sidewalk: { color: 0xffffff, map: "sidewalk", roughness: 0.9 },
   kerb: { color: 0xf0ece4, map: "concrete", roughness: 0.85 },
   lotLine: { color: 0xf6f1e6, roughness: 0.9 },
   creek: { color: 0x4c8f9c, roughness: 0.15, metalness: 0.1, envMapIntensity: 1.2 },
@@ -225,6 +226,32 @@ function instanced(THREE, geo, mat, items, { cast = true } = {}) {
   return im;
 }
 
+/**
+ * Instanced plants of one kind ("tree", "bloom", "palm", "shrub"). With kit.foliage (hq
+ * tier) they are leaf-card plants with painted leaves and bark; otherwise the simple
+ * vertex-coloured shapes.
+ */
+function plants(THREE, kit, kind, items) {
+  const F = kit.foliage;
+  if (!F) {
+    const geo = kind === "palm" ? palmGeo(THREE) : kind === "shrub" ? shrubGeo(THREE) : treeGeo(THREE, kind === "bloom");
+    return [instanced(THREE, geo, kit.get("foliage"), items)].filter(Boolean);
+  }
+  if (!items.length) return [];
+  const M = F.mats, out = [];
+  if (kind === "palm") {
+    const p = palmParts(THREE);
+    out.push(instanced(THREE, p.trunk, M.palmBark, items), instanced(THREE, p.crown, M.frond, items),
+      instanced(THREE, mergeGeometries(THREE, p.nuts), M.nuts, items, { cast: false }));
+  } else if (kind === "shrub") {
+    out.push(instanced(THREE, shrubParts(THREE).crown, M.leaves2, items));
+  } else {
+    const t = treeParts(THREE, kind === "bloom" ? 5 : 1);
+    out.push(instanced(THREE, t.trunk, M.bark, items), instanced(THREE, t.crown, kind === "bloom" ? M.bloom : M.leaves, items));
+  }
+  return out.filter(Boolean);
+}
+
 // --- sky ------------------------------------------------------------------------------
 
 /** Sky colours for a sun elevation (degrees). */
@@ -372,9 +399,7 @@ export function buildEnvironment(THREE, kit, site, lot) {
 
   const foliage = kit.get("foliage");
   const add = (o) => { if (o) group.add(o); };
-  add(instanced(THREE, treeGeo(THREE), foliage, trees));
-  add(instanced(THREE, palmGeo(THREE), foliage, palms));
-  add(instanced(THREE, shrubGeo(THREE), foliage, shrubs));
+  for (const [kind, items] of [["tree", trees], ["palm", palms], ["shrub", shrubs]]) for (const m of plants(THREE, kit, kind, items)) add(m);
   add(instanced(THREE, lampGeo(THREE), foliage, st.lamps));
 
   return {
@@ -638,6 +663,7 @@ export function buildGarden(THREE, kit, lot, frame, placed) {
     }
   }
   // boundary: front wall along street-side edges, hedges elsewhere
+  const hedgeShrubs = [];
   const n = local.length;
   let ccw = 0;
   for (let i = 0; i < n; i++) { const a = local[i], b = local[(i + 1) % n]; ccw += a[0] * b[1] - b[0] * a[1]; }
@@ -666,7 +692,14 @@ export function buildGarden(THREE, kit, lot, frame, placed) {
         for (const p of [p0, p1]) B.box("trim", p[0] - 0.18, 0, p[1] - 0.18, p[0] + 0.18, 1.05, p[1] + 0.18);
       }
     } else {
-      B.wall({ a: A, b: Bp, y0: 0, h: 0.95, t: 0.55, mat: "hedge" });
+      B.wall({ a: A, b: Bp, y0: 0, h: kit.foliage ? 0.8 : 0.95, t: kit.foliage ? 0.4 : 0.55, mat: "hedge" });
+      // hq: leafy shrub cards along the hedge so it reads as foliage, not a green box
+      if (kit.foliage) {
+        const hr = rng(Math.floor(L * 1000) + i);
+        for (let d = 0.35; d < L - 0.2; d += 0.62) {
+          hedgeShrubs.push({ x: A[0] + ux * d, z: A[1] + uy * d, y: 0.08, s: 1.05 + hr() * 0.3, sy: 1.2 + hr() * 0.3, ry: hr() * 6.28 });
+        }
+      }
     }
   }
   const mesh = [];
@@ -711,9 +744,8 @@ export function buildGarden(THREE, kit, lot, frame, placed) {
       shrubs.push({ x, z: oy - 1.05, y: 0, s: 0.6 + r() * 0.3, ry: r() * 6 });
     }
   }
-  const foliage = kit.get("foliage");
-  for (const im of [instanced(THREE, treeGeo(THREE), foliage, trees), instanced(THREE, treeGeo(THREE, true), foliage, blooms), instanced(THREE, palmGeo(THREE), foliage, palms), instanced(THREE, shrubGeo(THREE), foliage, shrubs)]) {
-    if (im) group.add(im);
+  for (const [kind, items] of [["tree", trees], ["bloom", blooms], ["palm", palms], ["shrub", [...shrubs, ...hedgeShrubs]]]) {
+    for (const im of plants(THREE, kit, kind, items)) group.add(im);
   }
   return { group, dispose() { disposeTree(group); } };
 }
