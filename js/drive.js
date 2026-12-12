@@ -93,7 +93,7 @@ export function createCar(THREE, kit, map, start, { color = 0xb0362b } = {}) {
       const f = dx * c + dy * s, l = -dx * s + dy * c;
       if (f > -REAR - 0.2 && f < FRONT + 0.2 && Math.abs(l) < HALF_W + 0.2) return false;
     }
-    if (obstacle && obstacle(x, y, h)) return false;
+    if (obstacle && obstacle(x, y, h, state)) return false; // state: where the car is now
     return true;
   }
   let obstacle = null; // optional extra blocker (other cars), set by the traffic
