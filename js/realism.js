@@ -53,6 +53,15 @@ function sunPhi(img) {
   return ((bx + 0.5) / width - 0.5) * Math.PI * 2;
 }
 
+/** An image as {data, width, height} (0–255 RGBA), downscaled, for sunPhi. */
+function imageData(image, w, h) {
+  const c = document.createElement("canvas");
+  c.width = w; c.height = h;
+  const g = c.getContext("2d", { willReadFrequently: true });
+  g.drawImage(image, 0, 0, w, h);
+  return { data: g.getImageData(0, 0, w, h).data, width: w, height: h };
+}
+
 /** Average colour of the sky photo just above the horizon (sRGB 0–1), for the fog. */
 function horizonColour(image) {
   const c = document.createElement("canvas");
@@ -93,16 +102,6 @@ export async function loadRealism(renderer, onProgress = () => {}) {
     ]);
     return [key, { map, normal, arm, gain, plain: !!plain }];
   });
-  const hdrJob = (async () => {
-    const hdr = await new RGBELoader().setDataType(THREE.FloatType).loadAsync(`${BASE}sky_1k.hdr`);
-    hdr.mapping = THREE.EquirectangularReflectionMapping;
-    const phi = sunPhi(hdr.image);
-    const pmrem = new THREE.PMREMGenerator(renderer);
-    const envRT = pmrem.fromEquirectangular(hdr);
-    pmrem.dispose();
-    tick();
-    return { envRT, phi, hdr }; // hdr stays: the path tracer samples the equirect itself
-  })();
   const bgJob = (async () => {
     const t = await tl.loadAsync(`${BASE}sky_4k.jpg`);
     t.mapping = THREE.EquirectangularReflectionMapping;
@@ -111,14 +110,32 @@ export async function loadRealism(renderer, onProgress = () => {}) {
     tick();
     return { t, horizon };
   })();
-  const [texList, { envRT, phi, hdr }, { t: background, horizon }] = await Promise.all([Promise.all(texJobs), hdrJob, bgJob]);
+  // HDR sky for light and reflections. Hosts that won't serve .hdr (Claude artifacts) fall
+  // back to the sky photo itself: same sky, a little less punch in the light.
+  const hdrJob = (async () => {
+    try {
+      const hdr = await new RGBELoader().setDataType(THREE.FloatType).loadAsync(`${BASE}sky_1k.hdr`);
+      hdr.mapping = THREE.EquirectangularReflectionMapping;
+      return { hdr, phi: sunPhi(hdr.image) };
+    } catch {
+      const { t } = await bgJob;
+      return { hdr: null, phi: sunPhi(imageData(t.image, 512, 256)) };
+    }
+  })();
+  const [texList, sky, { t: background, horizon }] = await Promise.all([Promise.all(texJobs), hdrJob, bgJob]);
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const envRT = pmrem.fromEquirectangular(sky.hdr || background);
+  pmrem.dispose();
+  tick();
+  const hdr = sky.hdr, phi = sky.phi;
   const tex = Object.fromEntries(texList);
   return {
-    tex, envRT, hdr, background, sunPhi: phi, horizon,
+    tex, envRT, background, sunPhi: phi, horizon,
+    hdr: hdr || background, // the path tracer's environment (equirect)
     dispose() {
       for (const s of Object.values(tex)) for (const t of [s.map, s.normal, s.arm]) t.dispose();
       envRT.dispose();
-      hdr.dispose();
+      if (hdr) hdr.dispose();
       background.dispose();
     },
   };
