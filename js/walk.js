@@ -49,11 +49,13 @@ export function createWalker({ roots, doors = [], doorParent = null, start, yaw 
   const tp = new THREE.Vector3(), cp = new THREE.Vector3(), push = new THREE.Vector3();
   const ray = new THREE.Ray(), down = new THREE.Vector3(0, -1, 0);
   const tmpM = new THREE.Matrix4(), rotY = new THREE.Matrix4();
+  // a leaf's pose: swung by `a` radians, or (sliding doors) moved `a` metres along the wall
+  const leaf = (d, a) => (d.slide ? rotY.makeTranslation(a, 0, 0) : rotY.makeRotationY(a));
 
   // closed doors block as a thin segment in XZ (their current leaf line)
   function doorWorld(d) {
     const parentM = doorParent ? doorParent.matrixWorld : new THREE.Matrix4();
-    tmpM.copy(parentM).multiply(d.base).multiply(rotY.makeRotationY(d.angle));
+    tmpM.copy(parentM).multiply(d.base).multiply(leaf(d, d.angle));
     const hinge = new THREE.Vector3().setFromMatrixPosition(tmpM);
     // the leaf runs along local +x (left-hinged) or −x (right-hinged) from the hinge
     if (!d.mesh.geometry.boundingBox) d.mesh.geometry.computeBoundingBox();
@@ -157,7 +159,7 @@ export function createWalker({ roots, doors = [], doorParent = null, start, yaw 
       a.t = Math.min(1, a.t + dt / 0.65);
       const k = a.t < 0.5 ? 2 * a.t * a.t : 1 - Math.pow(-2 * a.t + 2, 2) / 2;
       a.d.angle = a.from + (a.to - a.from) * k;
-      a.d.pivot.matrix.copy(a.d.base).multiply(rotY.makeRotationY(a.d.angle));
+      a.d.pivot.matrix.copy(a.d.base).multiply(leaf(a.d, a.d.angle));
       a.d.pivot.matrixWorldNeedsUpdate = true;
       if (a.t >= 1) doorAnims.delete(a);
       changed = true;
@@ -214,7 +216,7 @@ export function createWalker({ roots, doors = [], doorParent = null, start, yaw 
       geo.dispose();
       for (const d of doors) {
         d.angle = d.initial || 0;
-        d.pivot.matrix.copy(d.base).multiply(new THREE.Matrix4().makeRotationY(d.angle));
+        d.pivot.matrix.copy(d.base).multiply(leaf(d, d.angle));
         d.pivot.matrixWorldNeedsUpdate = true;
       }
     },

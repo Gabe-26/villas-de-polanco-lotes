@@ -239,6 +239,7 @@ const OPENING_DEFAULTS = {
   door: { y: 0, h: 2.25 },
   glass: { y: 0.02, h: 2.45 },
   open: { y: 0, h: 2.2 },
+  slider: { y: 0.02, h: 2.3 },
 };
 
 export class Builder {
@@ -327,7 +328,7 @@ export class Builder {
     for (const o of ops) {
       const c = [[o.s, o.y, -ht], [o.s + o.w, o.y + o.h, ht]].map(([px, py, pz]) => new THREE.Vector3(px, py, pz).applyMatrix4(m));
       const box = { kind: o.kind, layer, min: [0, 1, 2].map((k) => Math.min(c[0].getComponent(k), c[1].getComponent(k))), max: [0, 1, 2].map((k) => Math.max(c[0].getComponent(k), c[1].getComponent(k))) };
-      (o.kind === "door" || o.kind === "open" ? this.solids.doorways : this.solids.windows).push(box);
+      (o.kind === "door" || o.kind === "open" || o.kind === "slider" ? this.solids.doorways : this.solids.windows).push(box);
     }
     for (const o of ops) {
       const s0 = Math.max(cur, o.s), s1 = Math.min(L, o.s + o.w);
@@ -352,6 +353,20 @@ export class Builder {
     b(F, x0, y0, fz0, x0 + ft, y1, fz1);
     b(F, x1 - ft, y0, fz0, x1, y1, fz1);
     b(F, x0 + ft, y1 - ft, fz0, x1 - ft, y1, fz1);
+    if (o.kind === "slider") {
+      // sliding glass door: a fixed glass half (inner track, part of the wall) and a moving
+      // half (outer track) that slides over it, built in bake()
+      b(F, x0 + ft, y0, fz0, x1 - ft, y0 + ft, fz1); // sill track
+      const pw = (o.w - 2 * ft) / 2, zIn = wc - out * 0.035, zOut = wc + out * 0.035;
+      const a = x0 + ft, FR = 0.05;
+      b(F, a, y0 + ft, zIn - 0.025, a + pw, y0 + ft + FR, zIn + 0.025);
+      b(F, a, y1 - ft - FR, zIn - 0.025, a + pw, y1 - ft, zIn + 0.025);
+      b(F, a, y0 + ft, zIn - 0.025, a + FR, y1 - ft, zIn + 0.025);
+      b(F, a + pw - FR, y0 + ft, zIn - 0.025, a + pw, y1 - ft, zIn + 0.025);
+      b("glass", a + FR, y0 + ft + FR, zIn - 0.006, a + pw - FR, y1 - ft - FR, zIn + 0.006);
+      this.doors.push({ m: m.clone(), hx: a + pw, lw: pw, y0: y0 + ft, y1: y1 - ft, wc: zOut, out, dir: 1, mat: F, layer, slide: true, oid: ++this._oid });
+      return;
+    }
     if (o.kind === "door") {
       // leaves are hinged objects (they open in the walk-through): recorded here, built in bake()
       const leaves = o.w >= 1.15 ? 2 : 1;
@@ -601,8 +616,37 @@ export class Builder {
       return n;
     };
     const swings = [];
+    const box6 = ([a0, b0, c0, a1, b1, c1]) => {
+      const g = boxGeo(THREE, Math.abs(a1 - a0), Math.abs(b1 - b0), Math.abs(c1 - c0));
+      g.translate((a0 + a1) / 2, (b0 + b1) / 2, (c0 + c1) / 2);
+      return g;
+    };
     for (const d of this.doors) {
       const s = d.dir, lw = d.lw, h = d.y1 - d.y0;
+      if (d.slide) {
+        // moving glass panel: frame + glass, slides along the wall (−x) over the fixed half
+        const FR = 0.05;
+        const frame = new THREE.Mesh(mergeGeometries(THREE, [
+          [0, 0, -0.025, lw, FR, 0.025], [0, h - FR, -0.025, lw, h, 0.025],
+          [0, 0, -0.025, FR, h, 0.025], [lw - FR, 0, -0.025, lw, h, 0.025],
+          [lw - 0.11, 0.9, -0.06, lw - 0.08, 1.3, 0.06], // pull handle
+        ].map(box6)), this.kit.get(d.mat, d.layer));
+        const glass = new THREE.Mesh(box6([FR, FR, -0.006, lw - FR, h - FR, 0.006]), this.kit.get("glass", d.layer));
+        frame.castShadow = true; frame.receiveShadow = true;
+        frame.userData.door = glass.userData.door = true;
+        const base = d.m.clone().multiply(new THREE.Matrix4().makeTranslation(d.hx, d.y0, d.wc));
+        const pivot = new THREE.Group();
+        pivot.matrixAutoUpdate = false;
+        pivot.matrix.copy(base);
+        pivot.add(frame, glass);
+        group.add(pivot);
+        if (d.layer === "upper") upperParts.push(frame, glass);
+        if (d.layer === "roof") roofParts.push(frame, glass);
+        const centre = new THREE.Vector3(lw / 2, h / 2, 0).applyMatrix4(base);
+        doors.push({ pivot, mesh: frame, base, open: -lw * 0.92, angle: 0, initial: 0, width: lw, centre, oid: d.oid, interior: false, slide: true });
+        swings.push({ oid: d.oid, interior: false, hits: 0 });
+        continue;
+      }
       let o = d.out, hit = 0;
       if (d.interior) {
         const a = sweepHits(d, d.out), b = sweepHits(d, -d.out);
@@ -682,7 +726,7 @@ function brisa(B) {
   B.box("floor", 0.1, FL - 0.02, z0, w - 0.1, FL, d - 0.1);
   B.box("porch", 0, FL - 0.02, 0, w, FL, z0);
   B.outline([[0, z0], [w, z0], [w, d], [0, d]], [
-    { open: [{ s: 0.9, w: 1.6, kind: "window" }, { s: 4.5, w: 1.0, kind: "door" }, { s: 7.4, w: 1.5, kind: "window", y: 1.05, h: 1.2 }] },
+    { open: [{ s: 0.8, w: 2.0, kind: "slider" }, { s: 4.5, w: 1.0, kind: "door" }, { s: 7.4, w: 1.5, kind: "window", y: 1.05, h: 1.2 }] },
     { open: [{ s: 0.9, w: 1.0, kind: "window", y: 1.05, h: 1.2 }, { s: 5.0, w: 1.4, kind: "window" }] },
     { open: [{ s: 1.3, w: 1.4, kind: "window" }, { s: 4.1, w: 0.7, kind: "high" }, { s: 7.3, w: 1.4, kind: "window" }] },
     { open: [{ s: 1.0, w: 1.4, kind: "window" }, { s: 4.9, w: 1.4, kind: "window" }] },
@@ -708,10 +752,12 @@ function brisa(B) {
   B.bed(2.1, 7.6, 4.14, 9.2, FL, "x1");
   B.nightstand(3.9, 7.28, FL);
   B.nightstand(3.9, 9.52, FL);
+  B.wardrobe(2.85, 9.75, 4.1, 10.3, FL, "z1");
   B.rug(6.5, 7.3, 8.7, 9.8, FL, "rugBlue");
   B.bed(6.06, 7.9, 8.1, 9.5, FL, "x0");
   B.nightstand(6.3, 7.58, FL);
   B.nightstand(6.3, 9.82, FL);
+  B.wardrobe(9.2, 8.55, 9.8, 10.25, FL, "x1");
   // bathroom: tiles, vanity, toilet, walk-in shower
   B.bathFloor(4.27, 6.5, 5.93, 10.3, FL);
   B.vanity(4.35, 9.8, 5.85, 10.3, FL, "z1");
@@ -768,8 +814,8 @@ function ceiba(B) {
   B.box("floor", 0.1, FL - 0.02, 7.4, 5.1, FL, d - 0.1);
   B.box("porch", 5, FL - 0.02, 0, w, FL, 2.4);
   B.outline([[5, 2.4], [15, 2.4], [15, 13.4], [0, 13.4], [0, 7.4], [5, 7.4]], [
-    { open: [{ s: 1.0, w: 1.8, kind: "window" }, { s: 3.6, w: 1.3, kind: "door" }, { s: 6.6, w: 1.8, kind: "window" }] },
-    { open: [{ s: 1.6, w: 1.4, kind: "window" }, { s: 6.0, w: 1.6, kind: "window" }, { s: 9.4, w: 0.7, kind: "high" }] },
+    { open: [{ s: 0.9, w: 2.2, kind: "slider" }, { s: 3.6, w: 1.3, kind: "door" }, { s: 6.6, w: 1.8, kind: "window" }] },
+    { open: [{ s: 1.6, w: 1.4, kind: "window" }, { s: 5.9, w: 1.9, kind: "slider" }, { s: 9.4, w: 0.7, kind: "high" }] },
     { open: [{ s: 1.6, w: 0.7, kind: "high" }, { s: 5.6, w: 0.6, kind: "high" }, { s: 7.6, w: 1.6, kind: "window" }, { s: 11.4, w: 1.6, kind: "window" }] },
     { open: [{ s: 1.2, w: 1.4, kind: "window" }, { s: 4.6, w: 0.6, kind: "high" }] },
     { open: [{ s: 1.0, w: 0.9, kind: "door" }] },
@@ -791,7 +837,7 @@ function ceiba(B) {
   // the hall and kitchen stays clear
   B.rug(5.9, 3.7, 8.3, 5.7, FL);
   B.sofa(5.22, 3.65, 6.12, 5.95, FL, "x0");
-  B.sofa(6.25, 2.62, 8.15, 3.52, FL, "z0");
+  B.sofa(8.3, 4.15, 9.25, 5.15, FL, "x1"); // armchair facing the sofa
   B.table(6.55, 4.2, 7.75, 4.9, FL, 0.42);
   B.art(9.94, 3.0, FL + 1.6, "-x", 0.6, 0.5, "art2");
   B.plant(5.5, 2.95, FL, 1.1);
@@ -804,6 +850,7 @@ function ceiba(B) {
   B.bed(12.4, 9.0, 14.2, 11.14, FL, "z1"); // clear of the bathroom door at x 10.8–11.5
   B.nightstand(12.08, 10.9, FL);
   B.nightstand(14.52, 10.9, FL);
+  B.wardrobe(11.5, 7.46, 13.9, 8.06, FL, "z0");
   B.bathFloor(10.47, 11.27, 14.8, 13.2, FL);
   B.vanity(13.0, 12.68, 14.8, 13.2, FL, "z1");
   B.toilet(14.45, 11.95, FL, "x1");
@@ -813,10 +860,12 @@ function ceiba(B) {
   B.bed(6.3, 10.2, 8.34, 11.8, FL, "x1");
   B.nightstand(8.1, 9.88, FL);
   B.nightstand(8.1, 12.12, FL);
+  B.wardrobe(5.06, 9.6, 5.66, 11.8, FL, "x0");
   B.rug(2.5, 10.0, 4.6, 12.2, FL, "rugBlue");
   B.bed(2.9, 10.3, 4.94, 11.9, FL, "x1");
   B.nightstand(4.7, 9.98, FL);
   B.nightstand(4.7, 12.22, FL);
+  B.wardrobe(2.75, 8.86, 4.75, 9.46, FL, "z0");
   // shared bathroom
   B.bathFloor(8.47, 8.87, 10.33, 13.2, FL);
   B.vanity(8.55, 12.68, 10.3, 13.2, FL, "z1");
@@ -878,7 +927,7 @@ function pacifico(B, rearSpace) {
   B.outline([[x0, 0], [w, 0], [w, d], [x0, d]], [
     { open: [{ s: 2.4, w: 1.2, kind: "door", h: 2.6 }, { s: 4.4, w: 0.7, kind: "high" }, { s: 6.6, w: 2.8, kind: "window", y: 0.8, h: 1.6 }] },
     { open: [{ s: 1.6, w: 1.2, kind: "window" }, { s: 6.0, w: 3.0, kind: "glass", y: 0.3, h: 2.2 }] },
-    { open: [{ s: 0.8, w: 5.6, kind: "glass", h: 2.6 }, { s: 6.8, w: 2.2, kind: "window", y: 1.05, h: 1.1 }] },
+    { open: [{ s: 0.8, w: 5.6, kind: "slider", h: 2.6 }, { s: 6.8, w: 2.2, kind: "window", y: 1.05, h: 1.1 }] },
     { open: [{ s: 1.6, w: 1.6, kind: "window", y: 1.05, h: 1.1 }, { s: 6.5, w: 0.9, kind: "door" }] },
   ], { y0: FL, h: H1, mat: "plasterWhite" });
   partitions(B, FL, H1, [
@@ -886,7 +935,6 @@ function pacifico(B, rearSpace) {
     [[8.8, 2.4], [11.0, 2.4]], // full bath | half bath
     [[11.0, 0.1], [11.0, 4.0]], // baths | bedroom 4
     [[8.8, 4.0], [14.9, 4.0], [opening(2.6, 0.9)]], // front rooms | living
-    [[8.0, 4.0], [8.0, 11.9], [opening(1.0, 5.0)]], // kitchen | living (open)
   ]);
   // U-shaped stair in the entry hall: 18 risers of ~18 cm, 26 cm treads. Flight 1 climbs
   // toward the street (x 6.1–7.0), a landing runs along the front wall, flight 2 climbs
@@ -921,7 +969,7 @@ function pacifico(B, rearSpace) {
   B.sofa(8.75, 6.75, 11.55, 7.65, FL, "z1");
   B.sofa(11.9, 4.9, 12.8, 6.9, FL, "x1");
   B.table(9.45, 5.45, 10.65, 6.05, FL, 0.42);
-  B.dining(9.2, 9.8, 11.2, 10.8, FL, ySlab);
+  B.dining(9.2, 9.4, 11.2, 10.4, FL, ySlab); // chairs clear of the garden slider
   B.plant(14.5, 11.5, FL, 1.2);
   B.kitchen(5.2, 5.7, 5.85, 11.9, FL, "x0", { fridge: true, uppers: false, sink: 0.7, stove: 0.3 });
   B.counter(6.7, 7.0, 7.3, 10.0, FL); // slim island: 85 cm to the run, 64 cm to the opening
@@ -929,6 +977,7 @@ function pacifico(B, rearSpace) {
   B.bed(11.06, 0.9, 13.1, 2.5, FL, "x0");
   B.nightstand(11.3, 0.58, FL);
   B.nightstand(11.3, 2.82, FL);
+  B.wardrobe(14.2, 2.9, 14.8, 3.88, FL, "x1");
   // full bath and half bath
   B.bathFloor(8.87, 0.15, 10.93, 2.35, FL);
   B.vanity(9.0, 0.15, 10.8, 0.7, FL, "z0");
@@ -965,7 +1014,7 @@ function pacifico(B, rearSpace) {
   B.outline([[x0, 0], [w, 0], [w, dUp], [x0, dUp]], [
     { open: [{ s: 3.0, w: 3.0, kind: "glass", y: 0.4, h: 2.0 }, { s: 6.7, w: 2.8, kind: "glass", y: 0.4, h: 2.0 }] },
     { open: [{ s: 1.4, w: 1.2, kind: "window" }, { s: 6.4, w: 0.8, kind: "high", y: 1.5, h: 0.6 }] },
-    { open: [{ s: 2.8, w: 4.0, kind: "glass" }, { s: 8.0, w: 0.7, kind: "high" }] },
+    { open: [{ s: 2.8, w: 4.0, kind: "slider" }, { s: 8.0, w: 0.7, kind: "high" }] },
     { open: [{ s: 1.4, w: 0.8, kind: "high", y: 1.5, h: 0.6 }, { s: 6.0, w: 1.2, kind: "window" }] },
   ], { y0: yUp + 0.02, h: H2 - 0.02, mat: "plasterWhite" });
   partitions(B, yUp + 0.02, H2 - 0.02, [
@@ -982,16 +1031,19 @@ function pacifico(B, rearSpace) {
   B.bed(9.2, 1.2, 11.24, 2.8, yF, "x1");
   B.nightstand(11.0, 0.88, yF);
   B.nightstand(11.0, 3.12, yF);
+  B.wardrobe(7.66, 0.6, 8.26, 2.6, yF, "x0");
   B.rug(11.7, 0.9, 13.8, 3.1, yF, "rugBlue");
   B.bed(11.36, 1.2, 13.4, 2.8, yF, "x0");
   B.nightstand(11.6, 0.88, yF);
   B.nightstand(11.6, 3.12, yF);
+  B.wardrobe(14.2, 2.72, 14.8, 3.88, yF, "x1");
   // main bedroom: headboard on the bathroom partition, facing the terrace glass
   B.rug(8.3, 5.9, 10.5, 8.3, yF);
   B.bed(7.66, 6.3, 9.7, 7.9, yF, "x0");
   B.nightstand(7.9, 5.98, yF);
   B.nightstand(7.9, 8.22, yF);
-  B.art(10.1, 5.26, yF + 1.6, "+z", 1.2, 0.8, "art2");
+  B.wardrobe(9.6, 5.26, 11.9, 5.86, yF, "z0");
+  B.art(7.66, 7.1, yF + 1.55, "+x", 1.1, 0.75, "art2"); // above the bed
   B.bathFloor(5.25, 5.27, 7.53, 8.85, yF);
   B.vanity(5.2, 8.35, 7.4, 8.85, yF, "z1");
   B.toilet(5.55, 6.3, yF, "x0");

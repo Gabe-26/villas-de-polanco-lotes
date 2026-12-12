@@ -81,6 +81,22 @@ export const furniture = {
     });
   },
 
+  /** Built-in wardrobe (closet): full-height doors with slim handles, plinth and cornice. */
+  wardrobe(x0, z0, x1, z1, y, back) {
+    const f = frame(x0, z0, x1, z1, back), { W, D } = f;
+    const b = (m, ...a) => this.fbox(f, m, ...a, y);
+    b("frameDark", 0.02, 0, 0.03, W - 0.02, 0.08, D - 0.02); // plinth
+    b("cabinet", 0, 0.08, 0, W, 2.32, D);
+    b("cabinet", -0.01, 2.32, -0.01, W + 0.01, 2.38, D + 0.02); // cornice
+    const n = Math.max(2, Math.round(W / 0.5)), dw = W / n;
+    for (let i = 1; i < n; i++) b("frameDark", i * dw - 0.004, 0.1, D, i * dw + 0.004, 2.3, D + 0.004); // door gaps
+    for (let i = 0; i < n; i += 2) { // handles meet at each pair's centre line
+      const u = Math.min(W - 0.06, (i + 1) * dw);
+      b("chrome", u - 0.045, 0.95, D, u - 0.03, 1.4, D + 0.03);
+      if (i + 1 < n) b("chrome", u + 0.03, 0.95, D, u + 0.045, 1.4, D + 0.03);
+    }
+  },
+
   /** Nightstand with a lamp (and its light), centred on (x, z). */
   nightstand(x, z, y) {
     this.box("furnOak", x - 0.24, y, z - 0.2, x + 0.24, y + 0.52, z + 0.2);
