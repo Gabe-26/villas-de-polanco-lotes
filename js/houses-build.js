@@ -60,7 +60,18 @@ export function materialKit(THREE, tex, extraDefs = {}) {
     if (!d) throw new Error(`unknown material ${key}`);
     const { map, color, basic, ...rest } = d;
     const opts = { color: new THREE.Color(color), ...rest };
-    if (map) opts.map = tex[map];
+    if (map) {
+      // photographic PBR set (hq tier) when there is one for this texture, else the procedural map
+      const pbr = tex.pbr && tex.pbr[map];
+      if (pbr) {
+        // painted surfaces (plain: true) keep only the relief of the photo, not its stains
+        Object.assign(opts, { normalMap: pbr.normal, roughnessMap: pbr.arm, aoMap: pbr.arm, aoMapIntensity: 0.7 });
+        if (pbr.plain) opts.normalScale = new THREE.Vector2(0.45, 0.45);
+        else opts.map = pbr.map;
+        if (pbr.gain) opts.color.multiply(new THREE.Color(...pbr.gain));
+      }
+      else opts.map = tex[map];
+    }
     const ctor = basic ? THREE.MeshBasicMaterial : THREE.MeshStandardMaterial;
     if (basic) { delete opts.roughness; delete opts.metalness; delete opts.envMapIntensity; }
     const m = new ctor(opts);

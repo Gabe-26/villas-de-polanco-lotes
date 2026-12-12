@@ -302,3 +302,32 @@
   .v3d__stat, .v3d__stat:nth-child(even) { padding: 0; }
   .v3d__stat + .v3d__stat:not(.is-dup) { padding-left: 0; }
 }
+
+/* "Foto realista" */
+.v3d__photo-btn { width: 100%; justify-content: center; }
+.v3d.is-photo .v3d__dock, .v3d.is-photo .v3d__bar, .v3d.is-photo .v3d__floors, .v3d.is-photo .v3d__hint { visibility: hidden; }
+.v3d__photo {
+  position: absolute; inset: 0; z-index: 6;
+  display: grid; place-items: end center;
+  padding: max(16px, env(safe-area-inset-bottom)) 16px 24px;
+}
+.v3d__photo-img {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  object-fit: cover; background: #0e1f24;
+}
+.v3d__photo-card {
+  position: relative;
+  width: min(420px, 100%);
+  display: grid; gap: 10px;
+  padding: 16px 18px;
+  border-radius: 18px;
+  background: color-mix(in srgb, var(--panel, #fffdf8) 92%, transparent);
+  color: var(--ink);
+  box-shadow: 0 10px 30px rgb(0 0 0 / 0.25);
+  backdrop-filter: blur(10px);
+}
+.v3d__photo-text { margin: 0; font-weight: 600; font-size: 1rem; }
+.v3d__photo-title { margin: 0; font-weight: 700; font-size: 1.125rem; }
+.v3d__photo-hint { margin: 0; font-size: 0.875rem; color: var(--ink-soft, var(--ink-faint)); }
+.v3d__photo-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.v3d__photo-actions .btn { justify-content: center; text-align: center; text-decoration: none; }

@@ -234,10 +234,12 @@ export function makeTextures(THREE, { anisotropy = 4 } = {}) {
     floor: make(floorTile(), 2.4),
     concrete: make(concrete(), 1.5),
     asphalt: make(asphalt(), 5),
+    sidewalk: make(concrete(), 1.5),
     water: make(water(), 2.2),
   };
   tex.dispose = () => {
-    for (const [k, v] of Object.entries(tex)) if (k !== "dispose") v.dispose();
+    // only our canvas textures: the photographic set (tex.pbr) belongs to the scene
+    for (const v of Object.values(tex)) if (v && v.isTexture) v.dispose();
   };
   return tex;
 }

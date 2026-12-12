@@ -38,6 +38,7 @@ const ICON = {
   orbit: ["M12 4.5c4.5 0 8 2.2 8 5s-3.5 5-8 5-8-2.2-8-5", "M4 9.5c0 2.3 2.3 4.2 5.5 4.8", "m8 12.4 1.6 1.9-1.9 1.6", "M12 15v4.5"],
   street: ["M3 20h18", "M6 20V11l6-4 6 4v9", "M10 20v-5h4v5"],
   aerial: ["M4 4h16v16H4z", "M9 8h6v8H9z", "M4 12h5M15 12h5"],
+  camera: ["M4 8h3l2-3h6l2 3h3v11H4z", "M12 10a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7z"],
 };
 
 function h(tag, attrs = {}, ...kids) {
@@ -102,7 +103,21 @@ export function createView3D({ site, onRequestClose, onUnsupported, onInterest, 
   const statsList = h("dl", { class: "v3d__stats-list" });
   const stats = h("section", { class: "v3d__stats", "aria-labelledby": "v3d-stats-title", hidden: true }, statsTitle, statsList);
   const cta = h("div", { class: "v3d__cta" });
-  const dock = h("div", { class: "v3d__dock" }, designs, nofit, stats, sunRow, views, cta, disclaimer);
+  const photoBtn = h("button", { type: "button", class: "btn btn--ghost v3d__photo-btn", hidden: true }, svg("0 0 24 24", ICON.camera, "icon"), h("span", {}));
+  const dock = h("div", { class: "v3d__dock" }, designs, nofit, stats, sunRow, views, photoBtn, cta, disclaimer);
+  // "Foto realista": progress while tracing, then the still with save / back
+  const photoImg = h("img", { class: "v3d__photo-img", alt: "", hidden: true });
+  const photoFill = h("span", { class: "v3d__bar-fill" });
+  const photoText = h("p", { class: "v3d__photo-text", role: "status" });
+  const photoHint = h("p", { class: "v3d__photo-hint" });
+  const photoStop = h("button", { type: "button", class: "btn btn--ghost" });
+  const photoWork = h("div", { class: "v3d__photo-card" }, h("div", { class: "v3d__progress" }, photoFill), photoText, photoHint, photoStop);
+  const photoTitle = h("p", { class: "v3d__photo-title" });
+  const photoNote = h("p", { class: "v3d__photo-hint" });
+  const photoSave = h("a", { class: "btn btn--primary", href: "#" });
+  const photoBack = h("button", { type: "button", class: "btn btn--ghost" });
+  const photoDone = h("div", { class: "v3d__photo-card", hidden: true }, photoTitle, photoNote, h("div", { class: "v3d__photo-actions" }, photoSave, photoBack));
+  const photoPane = h("div", { class: "v3d__photo", hidden: true }, photoImg, photoWork, photoDone);
   const hint = h("p", { class: "v3d__hint", "aria-hidden": "true" });
   const progress = h("span", { class: "v3d__bar-fill" });
   const loadText = h("p", { class: "v3d__load-text", role: "status" });
@@ -113,7 +128,7 @@ export function createView3D({ site, onRequestClose, onUnsupported, onInterest, 
   const floorBtns = [0, 1].map((f) => h("button", { type: "button", class: "v3d__floor", "data-floor": String(f), "aria-pressed": String(f === 0) }));
   const floors = h("div", { class: "v3d__floors", role: "group", hidden: true }, ...floorBtns);
   const root = h("section", { id: "v3d", class: "v3d", hidden: true, "aria-labelledby": "v3d-title", tabindex: "-1" },
-    stage, bar, floors, dock, hint, loader);
+    stage, bar, floors, dock, hint, loader, photoPane);
   // Mounted beside .app (not inside it) so the whole map UI can be made inert while open.
   const app = document.querySelector(".app");
   app.after(root);
@@ -138,6 +153,13 @@ export function createView3D({ site, onRequestClose, onUnsupported, onInterest, 
     floors.setAttribute("aria-label", t("floorsLabel"));
     floorBtns[0].textContent = t("groundFloor");
     floorBtns[1].textContent = t("upperFloor");
+    photoBtn.lastChild.textContent = t("btnPhoto");
+    photoHint.textContent = t("photoHint");
+    photoStop.textContent = t("photoStop");
+    photoTitle.textContent = t("photoDone");
+    photoNote.textContent = t("photoNote");
+    photoSave.textContent = t("photoSave");
+    photoBack.textContent = t("photoBack");
     if (root.classList.contains("is-lost")) loadText.textContent = t("v3dLost");
     hourOut.textContent = hourText(hour);
     slider.setAttribute("aria-valuetext", hourText(hour));
@@ -199,6 +221,7 @@ export function createView3D({ site, onRequestClose, onUnsupported, onInterest, 
     for (const [v, b] of Object.entries(viewBtns)) b.setAttribute("aria-pressed", String(v === view));
     layoutBtn.setAttribute("aria-pressed", String(cutaway));
     layoutBtn.disabled = !design;
+    photoBtn.hidden = !(scene && scene.canPhoto);
     const two = !!(scene && design && scene.floors > 1);
     floors.hidden = !(cutaway && two);
     for (const b of floorBtns) b.setAttribute("aria-pressed", String(Number(b.dataset.floor) === floor));
@@ -256,8 +279,14 @@ export function createView3D({ site, onRequestClose, onUnsupported, onInterest, 
           loadText.textContent = t("v3dLost");
         },
         onContextRestored: () => root.classList.remove("is-lost"),
+        onAssetProgress: (p) => {
+          progress.style.setProperty("--p", String(p));
+          loadText.textContent = t("v3dMaterials", { p: Math.round(p * 100) });
+        },
       });
       if (!s.supported) return null;
+      await s.ready;
+      if (new URLSearchParams(location.search).has("debug")) window.__v3d = s; // tooling: camera control for screenshots
       scene = s;
       return s;
     })();
@@ -323,17 +352,23 @@ export function createView3D({ site, onRequestClose, onUnsupported, onInterest, 
     root.classList.remove("show-hint", "is-lost");
     document.body.classList.remove("in-3d");
     app.inert = false;
+    endPhoto();
     if (scene) scene.close();
     lot = null;
     // back to "Ver en 3D" (the card may re-render first, so look it up after a frame)
     const prev = returnFocus;
     returnFocus = null;
-    requestAnimationFrame(() => {
+    // retry briefly: the card re-renders after the hash change, sometimes a few frames later
+    let tries = 0;
+    const restore = () => {
       const btn = document.querySelector('#card:not([hidden]) [data-action="3d"]');
       const target = btn || (prev && prev.isConnected ? prev : null);
       const lostFocus = !document.activeElement || document.activeElement === document.body || root.contains(document.activeElement);
-      if (target && lostFocus) target.focus({ preventScroll: true });
-    });
+      if (!lostFocus) return;
+      if (target) target.focus({ preventScroll: true });
+      if ((!btn || document.activeElement !== btn) && ++tries < 12) setTimeout(restore, 60);
+    };
+    setTimeout(restore, 0);
   }
 
   // ------------------------------------------------------------------ events
@@ -390,8 +425,61 @@ export function createView3D({ site, onRequestClose, onUnsupported, onInterest, 
   }
   stage.addEventListener("pointerdown", () => root.classList.remove("show-hint"));
   root.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") { e.stopPropagation(); onRequestClose(); }
+    if (e.key !== "Escape") return;
+    e.stopPropagation();
+    if (!photoPane.hidden) endPhoto();
+    else onRequestClose();
   });
+
+  // ------------------------------------------------------------------ realistic photo
+  let job = null;
+  const setPhotoP = (p) => {
+    photoFill.style.setProperty("--p", String(p));
+    photoText.textContent = t("photoWorking", { p: Math.round(p * 100) });
+  };
+  async function startPhoto() {
+    if (!scene || !scene.canPhoto || job || !lot) return;
+    root.classList.add("is-photo");
+    photoPane.hidden = false;
+    photoImg.hidden = true;
+    photoWork.hidden = false;
+    photoDone.hidden = true;
+    setPhotoP(0);
+    photoStop.focus({ preventScroll: true });
+    const small = window.matchMedia("(max-width: 700px)").matches;
+    job = scene.photo({ samples: small ? 120 : 300, maxSeconds: small ? 35 : 45, onProgress: setPhotoP });
+    if (!job) { endPhoto(); return; }
+    const forLot = lot;
+    try {
+      const url = await job.done;
+      if (!url || lot !== forLot || photoPane.hidden) return;
+      photoImg.src = url;
+      photoImg.alt = t("photoNote");
+      photoImg.hidden = false;
+      photoSave.href = url;
+      photoSave.download = `villas-de-polanco-lote-${lot.block}-${lot.number}.jpg`.toLowerCase();
+      photoWork.hidden = true;
+      photoDone.hidden = false;
+      photoBack.focus({ preventScroll: true });
+    } catch (err) {
+      console.error(err);
+      endPhoto();
+    } finally {
+      job = null;
+      scene.endPhoto();
+    }
+  }
+  function endPhoto() {
+    if (job) { job.cancel(); job = null; if (scene) scene.endPhoto(); }
+    root.classList.remove("is-photo");
+    photoPane.hidden = true;
+    photoImg.removeAttribute("src");
+    photoSave.setAttribute("href", "#");
+    if (!root.hidden) photoBtn.focus({ preventScroll: true });
+  }
+  photoBtn.addEventListener("click", startPhoto);
+  photoStop.addEventListener("click", () => { if (job) job.stop(); });
+  photoBack.addEventListener("click", endPhoto);
 
   relabel();
   return {
