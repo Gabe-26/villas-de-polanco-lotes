@@ -9,8 +9,8 @@
 // houses-build.js) and placed with scene-env.frameMatrix.
 //
 // Rendering is on demand: the loop runs only while the camera moves or something animates.
-// The people on the sidewalks keep a light loop going (about 30 frames a second when idle)
-// unless the system asks for reduced motion.
+// The people on the sidewalks and the traffic keep a light loop going (about 30 frames a
+// second when idle) unless the system asks for reduced motion.
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
@@ -25,6 +25,7 @@ import { makeTextures } from "./textures.js";
 import { webglAvailable } from "./webgl.js";
 import { roadMap } from "./drive.js";
 import { createLife } from "./life.js";
+import { createTraffic } from "./traffic.js";
 import {
   ENV_MATS, buildEnvironment, buildGarden, makeSky, paintSky, skyPalette, frameMatrix, rectInside, disposeTree,
 } from "./scene-env.js";
@@ -519,6 +520,8 @@ export function createScene(container, site, opts = {}) {
     S.env.roadMap = roadMap(S.env.roads, { highway: S.env.highway, lamps: S.env.lamps });
     S.life = createLife(THREE, S.env.roadMap, S.env.roads, { people: tier === "lite" || mobile ? 18 : 34, centre: S.centre });
     S.env.group.add(S.life.group);
+    S.traffic = createTraffic(THREE, S.env.roadMap, S.env.roads, { cars: tier === "lite" || mobile ? 6 : 10, centre: S.centre });
+    S.env.group.add(S.traffic.group);
     S.sky = makeSky(THREE, S.kit);
     if (real) {
       S.sky.visible = false;
@@ -759,7 +762,10 @@ export function createScene(container, site, opts = {}) {
       if (!S.life || !S.lot || S.photo || lost || !alive) return;
       const dt = Math.min(0.1, (now - lifeLast) / 1000);
       lifeLast = now;
-      S.life.update(dt, camera, driver);
+      if (S.traffic) S.traffic.update(dt, camera, driver, S.life.people);
+      const cars = S.traffic ? S.traffic.cars.filter((c) => c.r) : [];
+      if (driver) cars.push(driver.state);
+      S.life.update(dt, camera, cars);
       if (walker) walkDirty = true;
       else if (driver) driveDirty = true;
       else {
@@ -818,7 +824,8 @@ export function createScene(container, site, opts = {}) {
     controls.enabled = false;
     driveSaved.pose = currentPose();
     driver = createCar(THREE, S.kit, S.env.roadMap, start);
-    if (S.life) driver.obstacle = S.life.blocks; // stops for people (and, later, traffic)
+    // stops for people and for the neighbours' cars
+    driver.obstacle = (x, y, h, from) => (S.life && S.life.blocks(x, y, h)) || (S.traffic && S.traffic.blocks(x, y, h, from));
     scene.add(driver.object);
     walkCamera();
     camera.near = 0.1;
@@ -930,6 +937,7 @@ export function createScene(container, site, opts = {}) {
     clearHouse();
     if (lifeRaf) cancelAnimationFrame(lifeRaf);
     lifeRaf = 0;
+    if (S.traffic) { S.traffic.dispose(); S.traffic = null; }
     if (S.life) { S.life.dispose(); S.life = null; }
     if (S.env) { S.env.dispose(); S.env = null; }
     if (S.sky) { disposeTree(S.sky); S.sky = null; }
@@ -999,6 +1007,8 @@ export function createScene(container, site, opts = {}) {
       get fits() { return S.fits; },
       get car() { return driver; },
       get life() { return S.life; },
+      get traffic() { return S.traffic; },
+      get roadMap() { return S.env ? S.env.roadMap : null; },
       /** Step the drive by hand (tests, background tabs): returns the car state. */
       driveStep(dt = 1 / 60, n = 1) {
         if (!driver) return null;

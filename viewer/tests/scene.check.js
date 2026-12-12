@@ -288,4 +288,23 @@ test("people: a crowd stands on the sidewalks around the lot, and walks", async 
   assert(moved >= 5, `walking: ${moved}`);
 });
 
+test("traffic: neighbours' cars drive the streets and stop for yours", async () => {
+  const s = getScene();
+  s.open(site.lots.find((l) => l.id === "a-12"), "brisa");
+  const tr = s.debug.traffic;
+  assert(tr && tr.stats().cars >= 4, `cars: ${tr && tr.stats().cars}`);
+  const map = s.debug.roadMap;
+  const before = tr.cars.map((c) => (c.r ? [c.x, c.y] : null));
+  for (let i = 0; i < 180; i++) tr.update(1 / 60, s.debug.camera, null, []);
+  const moved = tr.cars.filter((c, i) => c.r && before[i] && Math.hypot(c.x - before[i][0], c.y - before[i][1]) > 3).length;
+  assert(moved >= 3, `driving: ${moved}`);
+  assert(tr.cars.every((c) => !c.r || c.blend < 1 || map.where(c.x, c.y) === "road"), "every car on the roadway");
+  // park your car right in front of one of them: it stops short
+  const c = tr.cars.find((k) => k.r && k.blend >= 1 && k.v > 3);
+  const mine = { state: { x: c.x + Math.cos(c.h) * 9, y: c.y + Math.sin(c.h) * 9, h: c.h } };
+  for (let i = 0; i < 300; i++) tr.update(1 / 60, s.debug.camera, mine, []);
+  const gap = Math.hypot(c.x - mine.state.x, c.y - mine.state.y);
+  assert(c.r !== null && (gap > 4.4 || c.v < 0.01), `stopped behind it: gap ${gap.toFixed(1)} m`);
+});
+
 await run([]);

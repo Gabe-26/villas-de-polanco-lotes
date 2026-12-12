@@ -122,10 +122,10 @@ export function createLife(THREE, map, roads, { people = 32, centre = [0, 0] } =
     return false;
   }
 
-  /** Advance dt seconds around the camera; car: {state} or null. */
-  function update(dt, camera, car) {
+  /** Advance dt seconds around the camera; cars: positions {x, y} to wait for (yours, traffic). */
+  function update(dt, camera, cars) {
     const cx = camera.position.x, cy = -camera.position.z;
-    const cs = car ? car.state : null;
+    const list = !cars ? [] : Array.isArray(cars) ? cars : [cars.state];
     for (const p of crowd) {
       if (!p.r || Math.hypot(p.x - cx, p.y - cy) > 170) {
         // gone too far: someone new turns up on a sidewalk ahead
@@ -134,10 +134,12 @@ export function createLife(THREE, map, roads, { people = 32, centre = [0, 0] } =
       const r = p.r;
       // wait for a car right in front of them (including yours)
       let stop = false;
-      if (cs) {
+      for (const cs of list) {
+        if (!cs) continue;
         const dx = cs.x - p.x, dy = cs.y - p.y, d2 = dx * dx + dy * dy;
+        if (d2 > 16) continue;
         const ahead = (dx * r.u[0] + dy * r.u[1]) * p.dir;
-        if (d2 < 16 && ahead > -1) stop = true;
+        if (ahead > -1) { stop = true; break; }
       }
       if (stop) p.wait = Math.max(p.wait, 0.6);
       if (p.wait > 0) {
