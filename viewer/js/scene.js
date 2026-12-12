@@ -148,6 +148,9 @@ export function createScene(container, site, opts = {}) {
     centre: [0, 0], houseCentre: [0, 0], sunDir: new THREE.Vector3(0, 1, 0),
   };
   const anims = new Set();
+  // walk-through state (declared early: resize() reads it during setup)
+  let walker = null, walkRaf = 0, walkLast = 0, walkDirty = false;
+  const walkSaved = {};
   let raf = 0, alive = true, baseFov = 38;
 
   // ---------------------------------------------------------------- loop
@@ -224,6 +227,7 @@ export function createScene(container, site, opts = {}) {
     const [w, h] = size();
     renderer.setSize(w, h);
     if (composer) composer.setSize(w, h);
+    if (walker) { walkCamera(); walkDirty = true; return; }
     applyView(viewFov(S.view));
     if (S.lot) renderNow();
   }
@@ -589,6 +593,107 @@ export function createScene(container, site, opts = {}) {
     if (S.lot) renderNow();
   }
 
+  // ---------------------------------------------------------------- walk-through
+  // First person at eye height: walk the lot, climb the porch, open doors, go inside.
+  function walkCamera() {
+    const [w, h] = size();
+    camera.clearViewOffset();
+    camera.aspect = w / h;
+    camera.fov = w / h < 0.85 ? 74 : 62;
+    camera.near = 0.05;
+    camera.updateProjectionMatrix();
+  }
+  /** Runs every frame while walking; draws only when the view changed. */
+  function walkLoop() {
+    walkLast = performance.now();
+    const step = (now) => {
+      walkRaf = 0;
+      if (!walker || S.photo) return;
+      const dt = (now - walkLast) / 1000;
+      walkLast = now;
+      if (walker.update(dt) || walkDirty) {
+        walkDirty = false;
+        walker.applyCamera(camera);
+        renderNow();
+      }
+      walkRaf = requestAnimationFrame(step);
+    };
+    walkRaf = requestAnimationFrame(step);
+  }
+  async function startWalk() {
+    if (!S.lot || walker || S.photo) return false;
+    const { createWalker } = await import("./walk.js");
+    if (!S.lot || walker) return false;
+    if (S.cutaway) { S.cutaway = false; labelLayer.classList.remove("is-on"); syncLayers(false); }
+    for (const a of [...anims]) if (a.camera) anims.delete(a);
+    if (raf) cancelAnimationFrame(raf);
+    raf = 0;
+    controls.enabled = false;
+    // start on the path a few metres in front of the door (or the lot's frontage), facing in
+    let p, q;
+    if (S.house) {
+      const [dx, dz] = S.house.userData.site.door;
+      S.house.updateMatrixWorld(true);
+      p = new THREE.Vector3(dx, 0, dz - 3.2).applyMatrix4(S.house.matrixWorld);
+      q = new THREE.Vector3(dx, 0, dz + 3).applyMatrix4(S.house.matrixWorld);
+    } else {
+      const a = toWorld(S.frame, [S.frame.width / 2, 2.5]), b = toWorld(S.frame, [S.frame.width / 2, 12]);
+      p = new THREE.Vector3(a[0], 0, -a[1]); q = new THREE.Vector3(b[0], 0, -b[1]);
+    }
+    walkSaved.pose = currentPose();
+    // indoors the sun can't reach: a soft bounce from floors and walls (like daylight
+    // reflected inside a room) keeps ceilings and corners from going black
+    walkSaved.hemi = { i: hemi.intensity, c: hemi.color.clone(), g: hemi.groundColor.clone() };
+    hemi.color.set(0xeef1f2); hemi.groundColor.set(0xd9cdb6); hemi.intensity = 0.75;
+    walker = createWalker({
+      roots: [S.env.group, S.garden && S.garden.group, S.holder].filter(Boolean),
+      doors: S.house ? S.house.userData.doors : [],
+      doorParent: S.house,
+      start: new THREE.Vector3(p.x, 0.7, p.z),
+      yaw: Math.atan2(-(q.x - p.x), -(q.z - p.z)),
+      bounds: { x: S.centre[0], z: -S.centre[1], r: 70 },
+    });
+    walkCamera();
+    walker.update(0.016);
+    walker.applyCamera(camera);
+    renderNow();
+    walkLoop();
+    return true;
+  }
+  function stopWalk() {
+    if (!walker) return;
+    if (walkRaf) cancelAnimationFrame(walkRaf);
+    walkRaf = 0;
+    walker.dispose();
+    walker = null;
+    if (walkSaved.hemi) { hemi.intensity = walkSaved.hemi.i; hemi.color.copy(walkSaved.hemi.c); hemi.groundColor.copy(walkSaved.hemi.g); walkSaved.hemi = null; }
+    camera.near = 0.3;
+    applyView(viewFov("orbit"));
+    S.view = "orbit";
+    if (S.lot) {
+      setPose(walkSaved.pose || pose("orbit"));
+      controls.enabled = true;
+      controls.update();
+      renderNow();
+    }
+  }
+  function walkLook(dx, dy) { if (walker) { walker.look(dx, dy); walkDirty = true; } }
+  function walkMove(x, y) { if (walker) walker.setMove(x, y); }
+  function walkRun(on) { if (walker) walker.setRun(on); }
+  /** Open or close the door in front; returns true when there was one. */
+  function walkUse() {
+    if (!walker) return false;
+    const d = walker.doorAhead();
+    if (d) walker.toggleDoor(d);
+    return !!d;
+  }
+  /** {door: a door is within reach, open: it is open} for the HUD. */
+  function walkState() {
+    if (!walker) return { door: false, open: false };
+    const d = walker.doorAhead();
+    return { door: !!d, open: d ? walker.isOpen(d) : false };
+  }
+
   /**
    * "Foto realista": path-trace the current view full-frame (no panel offsets). Returns
    * {done: Promise<dataURL|null>, stop(), cancel()}; call endPhoto() afterwards.
@@ -600,11 +705,16 @@ export function createScene(container, site, opts = {}) {
     raf = 0;
     for (const a of [...anims]) if (a.camera) anims.delete(a);
     controls.enabled = false;
-    const [w, h] = size();
-    camera.clearViewOffset();
-    camera.aspect = w / h;
-    camera.fov = baseFov;
-    camera.updateProjectionMatrix();
+    if (walker) {
+      if (walkRaf) cancelAnimationFrame(walkRaf); // the walk view is already full-frame
+      walkRaf = 0;
+    } else {
+      const [w, h] = size();
+      camera.clearViewOffset();
+      camera.aspect = w / h;
+      camera.fov = baseFov;
+      camera.updateProjectionMatrix();
+    }
     let job = null, stopReq = false, cancelReq = false;
     const done = import("./photo.js").then(({ tracePhoto }) => {
       if (cancelReq) return null;
@@ -622,6 +732,11 @@ export function createScene(container, site, opts = {}) {
   function endPhoto() {
     if (!S.photo) return;
     S.photo = false;
+    if (walker) {
+      walkDirty = true;
+      walkLoop();
+      return;
+    }
     controls.enabled = true;
     applyView();
     if (S.lot) renderNow();
@@ -632,6 +747,7 @@ export function createScene(container, site, opts = {}) {
   }
 
   function close() {
+    stopWalk();
     if (raf) cancelAnimationFrame(raf);
     raf = 0;
     anims.clear();
@@ -667,6 +783,8 @@ export function createScene(container, site, opts = {}) {
     ready,
     get tier() { return tier; },
     open, setDesign, setHour, setView, setCutaway, setFloor, setInsets, relabel, close, dispose, photo, endPhoto,
+    startWalk, stopWalk, walkLook, walkMove, walkRun, walkUse, walkState,
+    get walking() { return !!walker; },
     get canPhoto() { return !!real; },
     get design() { return S.design; },
     get floors() { return S.house ? S.house.userData.floors : 1; },
@@ -675,6 +793,28 @@ export function createScene(container, site, opts = {}) {
       THREE, renderer, scene, camera, controls,
       get house() { return S.house; },
       get holder() { return S.holder; },
+      /** Draw the scene alone (no post-processing passes) and report what it cost. */
+      drawStats() {
+        renderer.render(scene, camera);
+        return { triangles: renderer.info.render.triangles, calls: renderer.info.render.calls };
+      },
+      /** Put the walker at house-local (x, y, z) facing house-local +z rotated by yawDeg. */
+      walkTo(x, y, z, yawDeg = 0) {
+        if (!walker || !S.house) return null;
+        const p = new THREE.Vector3(x, y, z).applyMatrix4(S.house.matrixWorld);
+        const q = new THREE.Vector3(x + Math.sin(yawDeg * DEG), y, z + Math.cos(yawDeg * DEG)).applyMatrix4(S.house.matrixWorld);
+        walker.position.copy(p);
+        walker.look(walker.heading - Math.atan2(-(q.x - p.x), -(q.z - p.z)), 0);
+        return p;
+      },
+      /** Step the walk-through by hand (tests, background tabs): returns the feet position. */
+      walkStep(dt = 1 / 60, n = 1) {
+        if (!walker) return null;
+        for (let i = 0; i < n; i++) walker.update(dt);
+        walker.applyCamera(camera);
+        renderNow();
+        return walker.position.clone();
+      },
       get fits() { return S.fits; },
       renderNow,
       /** Average frames per second while orbiting continuously for `ms`. */

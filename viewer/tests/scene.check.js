@@ -126,11 +126,10 @@ test("scene triangle budget (a-12, each design) < 150k", async () => {
   for (const d of DESIGNS) {
     if (!fitDesign(lot, d).ok) continue;
     s.setDesign(d.id);
-    s.debug.renderNow();
-    out[d.id] = s.debug.renderer.info.render.triangles;
+    out[d.id] = s.debug.drawStats(); // the scene pass itself, not a post-processing pass
   }
-  note(`rendered triangles per frame (incl. environment): ${JSON.stringify(out)}; draw calls ${s.debug.renderer.info.render.calls}`);
-  for (const [k, v] of Object.entries(out)) assert(v < 150000, `${k}: ${v}`);
+  note(`rendered per frame (incl. environment): ${JSON.stringify(out)}`);
+  for (const [k, v] of Object.entries(out)) assert(v.triangles > 1000 && v.triangles < 150000, `${k}: ${v.triangles}`);
 });
 
 const BED = { room_bed: 1, room_master: 1, room_bedStudy: 1 };
@@ -206,7 +205,7 @@ test("context loss: friendly pause, then the lot is rebuilt on restore", async (
     assert(await waitFor(() => events.includes("restored"), 3000), "restored reported");
     assert(s.design === "ceiba" && s.debug.house, "same design rebuilt");
     s.debug.renderNow();
-    assert(s.debug.renderer.info.render.triangles > 1000, "renders again");
+    assert(s.debug.drawStats().triangles > 1000, "renders again");
   } finally {
     s.dispose();
     div.remove();
