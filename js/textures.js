@@ -235,6 +235,7 @@ export function makeTextures(THREE, { anisotropy = 4 } = {}) {
     concrete: make(concrete(), 1.5),
     asphalt: make(asphalt(), 5),
     sidewalk: make(concrete(), 1.5),
+    bath: make(floorTile(), 1.2),
     water: make(water(), 2.2),
   };
   tex.dispose = () => {

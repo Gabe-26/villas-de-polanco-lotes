@@ -603,6 +603,28 @@ export function createScene(container, site, opts = {}) {
     camera.near = 0.05;
     camera.updateProjectionMatrix();
   }
+  const LIGHT_I = { ceiling: 5.5, pendant: 4.5, lamp: 1.6 };
+  /** Move the indoor light pool to the fixtures nearest the walker (same floor first). */
+  function placeLights(force = false) {
+    const pool = walkSaved.pool;
+    if (!walker || !pool || !pool.length) return false;
+    const now = performance.now();
+    if (!force && now - walkSaved.lightT < 250) return false;
+    walkSaved.lightT = now;
+    const p = walker.position;
+    const near = walkSaved.fixtures
+      .map((f) => ({ f, d: Math.hypot(f.w.x - p.x, f.w.z - p.z) + Math.abs(f.w.y - (p.y + 1.6)) * 3 }))
+      .sort((a, b) => a.d - b.d).slice(0, pool.length);
+    let changed = false;
+    pool.forEach((L, i) => {
+      const n = near[i];
+      const I = n ? LIGHT_I[n.f.kind] || 4 : 0;
+      if (n && !L.position.equals(n.f.w)) { L.position.copy(n.f.w); changed = true; }
+      if (L.intensity !== I) { L.intensity = I; changed = true; }
+    });
+    return changed;
+  }
+
   /** Runs every frame while walking; draws only when the view changed. */
   function walkLoop() {
     walkLast = performance.now();
@@ -611,7 +633,8 @@ export function createScene(container, site, opts = {}) {
       if (!walker || S.photo) return;
       const dt = (now - walkLast) / 1000;
       walkLast = now;
-      if (walker.update(dt) || walkDirty) {
+      const lit = placeLights();
+      if (walker.update(dt) || walkDirty || lit) {
         walkDirty = false;
         walker.applyCamera(camera);
         renderNow();
@@ -653,6 +676,17 @@ export function createScene(container, site, opts = {}) {
       yaw: Math.atan2(-(q.x - p.x), -(q.z - p.z)),
       bounds: { x: S.centre[0], z: -S.centre[1], r: 70 },
     });
+    // indoor lights: four point lights moved to the fixtures nearest the walker
+    walkSaved.fixtures = S.house ? S.house.userData.lights.map((l) => ({
+      kind: l.kind, w: new THREE.Vector3(l.x, l.y, l.z).applyMatrix4(S.house.matrixWorld),
+    })) : [];
+    walkSaved.pool = walkSaved.fixtures.length ? Array.from({ length: 4 }, () => {
+      const L = new THREE.PointLight(0xffe0b8, 0, 7, 2);
+      scene.add(L);
+      return L;
+    }) : [];
+    walkSaved.lightT = 0;
+    placeLights(true);
     walkCamera();
     walker.update(0.016);
     walker.applyCamera(camera);
@@ -666,6 +700,8 @@ export function createScene(container, site, opts = {}) {
     walkRaf = 0;
     walker.dispose();
     walker = null;
+    for (const L of walkSaved.pool || []) { scene.remove(L); L.dispose(); }
+    walkSaved.pool = null;
     if (walkSaved.hemi) { hemi.intensity = walkSaved.hemi.i; hemi.color.copy(walkSaved.hemi.c); hemi.groundColor.copy(walkSaved.hemi.g); walkSaved.hemi = null; }
     camera.near = 0.3;
     applyView(viewFov("orbit"));
@@ -811,6 +847,7 @@ export function createScene(container, site, opts = {}) {
       walkStep(dt = 1 / 60, n = 1) {
         if (!walker) return null;
         for (let i = 0; i < n; i++) walker.update(dt);
+        placeLights(true);
         walker.applyCamera(camera);
         renderNow();
         return walker.position.clone();

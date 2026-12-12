@@ -10,6 +10,8 @@
 // house is ~20 draw calls. Layers: "main", "roof" and "upper" (the last two fade out
 // for "Ver distribución").
 
+import { furniture, FURNITURE_MATS } from "./furniture.js";
+
 // --- material kit --------------------------------------------------------------
 
 const MAT_DEFS = {
@@ -28,7 +30,8 @@ const MAT_DEFS = {
   teal: { color: 0x2e6c70, roughness: 0.55 },
   frameWhite: { color: 0xf8f5ef, roughness: 0.55 },
   frameDark: { color: 0x2a3135, roughness: 0.42, metalness: 0.35 },
-  glass: { color: 0x2f4c57, roughness: 0.05, metalness: 0.2, envMapIntensity: 1.8 },
+  // clear glass: see the garden from inside and the furnished rooms from outside
+  glass: { color: 0x9db7bf, roughness: 0.04, metalness: 0.1, transparent: true, opacity: 0.2, depthWrite: false, envMapIntensity: 1.6 },
   glassRail: { color: 0xa9cad1, roughness: 0.05, metalness: 0.1, transparent: true, opacity: 0.28, depthWrite: false, envMapIntensity: 1.5 },
   porch: { color: 0xd99673, map: "paving", roughness: 0.85 },
   floor: { color: 0xffffff, map: "floor", roughness: 0.6 },
@@ -53,7 +56,7 @@ const MAT_DEFS = {
  * textures belong to the caller.
  */
 export function materialKit(THREE, tex, extraDefs = {}) {
-  const defs = { ...MAT_DEFS, ...extraDefs };
+  const defs = { ...MAT_DEFS, ...FURNITURE_MATS, ...extraDefs };
   const cache = new Map();
   function make(key) {
     const d = defs[key];
@@ -427,32 +430,6 @@ export class Builder {
 
   // --- furniture & details -----------------------------------------------------
 
-  bed(x0, z0, x1, z1, y, head) {
-    this.box("woodDark", x0, y, z0, x1, y + 0.32, z1);
-    this.box("linen", x0 + 0.03, y + 0.32, z0 + 0.03, x1 - 0.03, y + 0.55, z1 - 0.03);
-    const hz = head === "z1" ? [z1 - 0.08, z1] : [z0, z0 + 0.08];
-    this.box("woodDark", x0, y, hz[0], x1, y + 1.0, hz[1]);
-    const pz = head === "z1" ? [z1 - 0.55, z1 - 0.15] : [z0 + 0.15, z0 + 0.55];
-    this.box("linen", x0 + 0.12, y + 0.55, pz[0], x1 - 0.12, y + 0.68, pz[1]);
-    const bz = head === "z1" ? [z0 + 0.03, z0 + 0.8] : [z1 - 0.8, z1 - 0.03];
-    this.box("fabric", x0 + 0.01, y + 0.5, bz[0], x1 - 0.01, y + 0.58, bz[1]);
-  }
-
-  sofa(x0, z0, x1, z1, y, backSide) {
-    this.box("fabric", x0, y, z0, x1, y + 0.42, z1);
-    const t = 0.2;
-    const back = { z0: [x0, z0, x1, z0 + t], z1: [x0, z1 - t, x1, z1], x0: [x0, z0, x0 + t, z1], x1: [x1 - t, z0, x1, z1] }[backSide];
-    this.box("fabric", back[0], y, back[1], back[2], y + 0.82, back[3]);
-  }
-
-  table(x0, z0, x1, z1, y, h = 0.75) {
-    this.box("wood", x0, y + h - 0.05, z0, x1, y + h, z1);
-    const l = 0.06;
-    for (const [x, z] of [[x0 + 0.05, z0 + 0.05], [x1 - 0.05 - l, z0 + 0.05], [x0 + 0.05, z1 - 0.05 - l], [x1 - 0.05 - l, z1 - 0.05 - l]]) {
-      this.box("woodDark", x, y, z, x + l, y + h - 0.05, z + l);
-    }
-  }
-
   counter(x0, z0, x1, z1, y) {
     this.box("cabinet", x0, y, z0, x1, y + 0.86, z1);
     this.box("counter", x0 - 0.02, y + 0.86, z0 - 0.02, x1 + 0.02, y + 0.9, z1 + 0.02);
@@ -529,9 +506,12 @@ export class Builder {
       const [layer, mat] = key.split("|");
       const g = mergeGeometries(THREE, geoms);
       tris += g.attributes.position.count / 3;
-      const mesh = new THREE.Mesh(g, this.kit.get(mat, layer));
+      // leaf cards (indoor plants) use the scene's foliage material when there is one
+      const material = mat === "leafCard" ? this.kit.foliage.mats.leaves2 : this.kit.get(mat, layer);
+      const mesh = new THREE.Mesh(g, material);
       mesh.name = key;
-      mesh.castShadow = mat !== "water" && mat !== "glassRail";
+      // glass lets the sun in: patches of sunlight on the floors inside
+      mesh.castShadow = !["water", "glassRail", "glass", "lampGlow"].includes(mat);
       mesh.receiveShadow = true;
       group.add(mesh);
       if (layer === "roof") roofParts.push(mesh);
@@ -570,6 +550,8 @@ export class Builder {
       doors.push({ pivot, mesh, base, open: s * o * (Math.PI / 2) * 0.95, angle: 0, width: lw, centre });
     }
     this.doors = [];
+    group.userData.lights = this.lights || [];
+    this.lights = [];
     group.userData.roofParts = roofParts;
     group.userData.upperParts = upperParts;
     group.userData.doors = doors;
@@ -611,14 +593,30 @@ function brisa(B) {
     [[4.2, 6.46], [4.2, 10.4]],
     [[6.0, 6.46], [6.0, 10.4]],
   ]);
-  B.sofa(0.5, 5.4, 2.9, 6.3, FL, "z1");
-  B.table(1.1, 4.4, 2.3, 4.95, FL, 0.42);
-  B.table(4.0, 3.4, 5.4, 4.4, FL);
-  B.counter(6.5, 2.1, 9.9, 2.7, FL);
-  B.counter(9.3, 2.7, 9.9, 4.6, FL);
-  B.bed(0.9, 8.3, 2.5, 10.35, FL, "z1");
-  B.bed(7.2, 8.3, 8.8, 10.35, FL, "z1");
-  B.counter(4.35, 9.8, 5.85, 10.35, FL);
+  const yC = yW - 0.04; // ceiling underside
+  // living: sofa against the partition, rug, coffee table, art; dining under a pendant
+  B.rug(0.6, 3.6, 2.9, 5.3, FL);
+  B.sofa(0.5, 5.45, 2.9, 6.34, FL, "z1");
+  B.table(1.1, 4.25, 2.3, 4.85, FL, 0.42);
+  B.art(1.7, 6.34, FL + 1.65, "-z", 1.0, 0.7, "art1");
+  B.plant(0.45, 2.45, FL, 1.1);
+  B.dining(6.3, 3.35, 7.9, 4.3, FL, yC);
+  // kitchen along the right wall: sink under the window, fridge at the back
+  B.kitchen(9.3, 2.1, 9.9, 5.6, FL, "x1", { fridge: true, uppers: false, sink: 0.68, stove: 0.92 });
+  // bedrooms: beds against the back wall, nightstands with lamps, rugs
+  for (const [bx0, bx1] of [[0.9, 2.5], [7.2, 8.8]]) {
+    B.rug(bx0 - 0.4, 7.4, bx1 + 0.4, 9.6, FL, "rugBlue");
+    B.bed(bx0, 8.3, bx1, 10.35, FL, "z1");
+    B.nightstand(bx0 - 0.32, 10.12, FL);
+    B.nightstand(bx1 + 0.32, 10.12, FL);
+  }
+  // bathroom: tiles, vanity, toilet, walk-in shower
+  B.bathFloor(4.27, 6.5, 5.93, 10.35, FL);
+  B.vanity(4.35, 9.85, 5.85, 10.35, FL, "z1");
+  B.toilet(4.55, 7.65, FL, "x0");
+  B.shower(4.95, 8.0, 5.93, 9.55, FL, "x0");
+  // ceiling lights
+  for (const [x, z] of [[1.8, 4.3], [8.9, 3.6], [2.2, 8.2], [5.1, 8.0], [8.0, 8.2], [5.0, 3.0]]) B.ceilingLight(x, z, yC);
   // porch: timber posts, beam, railings, steps, planters
   for (const x of [0.2, 4.0, 6.0, 9.8]) B.box("wood", x - 0.1, FL, 0.1, x + 0.1, yW, 0.3);
   B.box("wood", 0, yW - 0.26, 0.08, w, yW, 0.32);
@@ -685,17 +683,43 @@ function ceiba(B) {
     [[10.4, 7.4], [10.4, 13.3], [opening(0.2, 0.9)]],
     [[10.4, 11.2], [14.9, 11.2], [opening(0.4, 0.7)]],
   ]);
-  B.sofa(5.6, 6.4, 8.4, 7.3, FL, "z1");
-  B.sofa(5.4, 3.6, 6.2, 5.2, FL, "x0");
+  const yC = yW - 0.04; // ceiling underside
+  // sala: L of sofas, rug, coffee table, art; kitchen L and dining in the open plan
+  B.rug(5.9, 4.0, 8.7, 6.3, FL);
+  B.sofa(5.6, 6.44, 8.4, 7.34, FL, "z1");
+  B.sofa(5.24, 3.6, 6.14, 5.2, FL, "x0");
   B.table(6.6, 4.6, 7.8, 5.3, FL, 0.42);
-  B.table(10.8, 5.4, 12.4, 6.4, FL);
-  B.counter(12.4, 2.5, 14.9, 3.1, FL);
-  B.counter(14.3, 3.1, 14.9, 5.4, FL);
-  B.bed(12.0, 9.0, 13.8, 11.1, FL, "z1");
-  B.bed(6.0, 11.2, 7.6, 13.3, FL, "z1");
-  B.bed(1.2, 11.2, 2.8, 13.3, FL, "z1");
-  B.counter(8.55, 12.7, 10.3, 13.3, FL);
-  B.counter(13.0, 12.7, 14.85, 13.3, FL);
+  B.art(7.0, 7.34, FL + 1.65, "-z", 1.2, 0.8, "art2");
+  B.plant(5.5, 2.85, FL, 1.1);
+  B.plant(9.6, 7.0, FL, 0.9);
+  B.kitchen(12.4, 2.5, 14.9, 3.1, FL, "z0", { uppers: false, sink: 0.42, stove: 0 });
+  B.kitchen(14.3, 3.1, 14.9, 5.6, FL, "x1", { uppers: false, sink: 0, stove: 0.45 });
+  B.dining(10.8, 5.4, 12.4, 6.4, FL, yC);
+  // main bedroom and its bathroom
+  B.rug(11.6, 8.4, 14.2, 10.4, FL, "rugBlue");
+  B.bed(12.0, 9.0, 13.8, 11.14, FL, "z1");
+  B.nightstand(11.66, 10.9, FL);
+  B.nightstand(14.14, 10.9, FL);
+  B.bathFloor(10.47, 11.27, 14.88, 13.33, FL);
+  B.vanity(13.0, 12.75, 14.85, 13.33, FL, "z1");
+  B.toilet(14.5, 11.95, FL, "x1");
+  B.shower(10.47, 12.05, 11.9, 13.33, FL, "x1");
+  // second and third bedrooms
+  for (const [bx0, bx1] of [[6.0, 7.6], [1.2, 2.8]]) {
+    B.rug(bx0 - 0.4, 10.2, bx1 + 0.4, 12.4, FL, "rugBlue");
+    B.bed(bx0, 11.2, bx1, 13.33, FL, "z1");
+    B.nightstand(bx0 - 0.32, 13.08, FL);
+    B.nightstand(bx1 + 0.32, 13.08, FL);
+  }
+  // shared bathroom
+  B.bathFloor(8.47, 8.87, 10.33, 13.33, FL);
+  B.vanity(8.55, 12.75, 10.3, 13.33, FL, "z1");
+  B.toilet(9.98, 9.6, FL, "x1");
+  B.shower(8.47, 11.0, 9.6, 12.6, FL, "x1");
+  // hall art and a plant by the side door
+  B.art(4.0, 8.74, FL + 1.6, "-z", 0.8, 0.6, "art3");
+  B.plant(0.5, 8.2, FL, 0.9);
+  for (const [x, z] of [[7.5, 4.9], [13.4, 4.0], [5.0, 8.1], [12.7, 9.2], [12.6, 12.3], [6.7, 10.2], [9.4, 10.4], [2.6, 10.2]]) B.ceilingLight(x, z, yC);
   // corredor columns: round, white, square base and capital
   const col = (x, z, y0 = FL) => {
     B.box("trim", x - 0.17, y0, z - 0.17, x + 0.17, y0 + 0.18, z + 0.17);
@@ -759,15 +783,31 @@ function pacifico(B, rearSpace) {
     [[8.0, 4.0], [8.0, 11.9], [opening(1.0, 5.0)]], // kitchen | living (open)
   ]);
   for (let i = 0; i < 11; i++) B.box("wood", 5.15, FL, 0.6 + i * 0.25, 6.15, FL + (i + 1) * 0.29, 0.6 + (i + 1) * 0.25);
-  B.sofa(9.6, 6.2, 12.8, 7.1, FL, "z0");
-  B.sofa(13.9, 6.2, 14.8, 8.8, FL, "x1");
-  B.table(10.6, 7.6, 11.8, 8.3, FL, 0.42);
-  B.table(9.2, 9.8, 11.2, 10.8, FL);
-  B.counter(5.1, 5.0, 5.7, 11.9, FL);
+  // living: TV wall, sofas facing it, rug; dining toward the garden glass; kitchen + island
+  B.rug(9.3, 4.7, 13.7, 7.4, FL);
+  B.tvWall(9.4, 4.06, 13.0, 4.5, FL, "z0");
+  B.sofa(9.6, 6.75, 12.8, 7.65, FL, "z1");
+  B.sofa(13.92, 4.8, 14.82, 7.2, FL, "x1");
+  B.table(10.6, 5.45, 11.8, 6.05, FL, 0.42);
+  B.dining(9.2, 9.8, 11.2, 10.8, FL, ySlab);
+  B.plant(14.5, 11.5, FL, 1.2);
+  B.kitchen(5.2, 5.7, 5.85, 11.9, FL, "x0", { fridge: true, uppers: false, sink: 0.7, stove: 0.3 });
   B.counter(6.4, 7.0, 7.4, 10.0, FL);
+  for (const z of [7.5, 8.5, 9.5]) B.cyl("woodDark", 7.75, z, 0.18, FL + 0.62, FL + 0.67, 14), B.cyl("frameDark", 7.75, z, 0.025, FL, FL + 0.62, 6);
+  // study / bedroom 4
   B.bed(12.4, 0.15, 14.2, 2.25, FL, "z0");
-  B.counter(9.0, 0.15, 10.8, 0.7, FL);
-  B.counter(9.0, 3.4, 10.0, 3.9, FL);
+  B.nightstand(12.08, 0.4, FL);
+  B.nightstand(14.52, 0.4, FL);
+  // full bath and half bath
+  B.bathFloor(8.87, 0.15, 10.93, 2.35, FL);
+  B.vanity(9.0, 0.15, 10.8, 0.7, FL, "z0");
+  B.toilet(10.55, 1.9, FL, "x1");
+  B.shower(9.45, 1.55, 10.2, 2.35, FL, "z0");
+  B.bathFloor(8.87, 2.46, 10.93, 3.95, FL);
+  B.vanity(9.0, 3.4, 10.0, 3.95, FL, "z1");
+  B.toilet(10.6, 3.0, FL, "x1");
+  B.art(7.4, 3.94, FL + 1.6, "-z", 0.8, 0.6, "art1");
+  for (const [x, z] of [[7.4, 2.0], [9.9, 1.2], [9.9, 3.2], [13.0, 2.0], [11.2, 6.0], [6.6, 8.6], [12.6, 10.2]]) B.ceilingLight(x, z, ySlab);
   B.box("trim", 5.6, 2.7, -1.2, 8.2, 2.85, 0); // entry canopy
   // carport: separate flat-roofed structure on slim posts
   B.box("concrete", 0, 0, 0, x0, 0.1, 6);
@@ -805,11 +845,28 @@ function pacifico(B, rearSpace) {
     [[7.6, 5.2], [7.6, 8.9]], // shared bath | main bedroom
     [[12.6, 5.2], [12.6, 8.9], [opening(0.6, 0.7)]], // main bedroom | its bath
   ]);
-  B.bed(8.8, 0.15, 10.4, 2.2, yUp, "z0");
-  B.bed(12.5, 0.15, 14.1, 2.2, yUp, "z0");
-  B.bed(9.2, 6.8, 11.0, 8.85, yUp, "z1");
-  B.counter(5.15, 8.3, 7.4, 8.85, yUp);
-  B.counter(13.0, 8.3, 14.85, 8.85, yUp);
+  const yF = yUp + 0.02; // upper floor surface
+  for (const [bx0, bx1] of [[8.8, 10.4], [12.5, 14.1]]) {
+    B.rug(bx0 - 0.4, 0.9, bx1 + 0.4, 3.0, yF, "rugBlue");
+    B.bed(bx0, 0.15, bx1, 2.2, yF, "z0");
+    B.nightstand(bx0 - 0.32, 0.4, yF);
+    B.nightstand(bx1 + 0.32, 0.4, yF);
+  }
+  B.rug(8.8, 5.8, 11.4, 7.9, yF);
+  B.bed(9.2, 6.8, 11.0, 8.85, yF, "z1");
+  B.nightstand(8.88, 8.6, yF);
+  B.nightstand(11.32, 8.6, yF);
+  B.art(10.1, 5.26, yF + 1.6, "+z", 1.2, 0.8, "art2");
+  B.bathFloor(5.25, 5.27, 7.53, 8.85, yF);
+  B.vanity(5.2, 8.35, 7.4, 8.85, yF, "z1");
+  B.toilet(5.55, 6.3, yF, "x0");
+  B.shower(6.8, 5.3, 7.53, 6.6, yF, "x0");
+  B.bathFloor(12.67, 5.27, 14.85, 8.85, yF);
+  B.vanity(13.0, 8.35, 14.85, 8.85, yF, "z1");
+  B.toilet(14.5, 6.0, yF, "x1");
+  B.shower(12.68, 7.0, 13.9, 8.2, yF, "z0");
+  B.plant(6.9, 0.5, yF, 0.9);
+  for (const [x, z] of [[7.0, 1.2], [9.6, 2.0], [13.3, 2.0], [10.0, 4.6], [6.3, 7.2], [10.1, 7.0], [13.7, 6.6]]) B.ceilingLight(x, z, yTop);
   // street facade: timber louvres before bedroom 2, cladding over the stair hall
   B.box("wood", x0, yUp, -0.06, 7.6, yTop, 0);
   B.box("wood", 7.8, yUp + 0.25, -0.42, 11.2, yUp + 0.33, -0.08);
@@ -869,6 +926,7 @@ const STYLES = {
 };
 
 const BUILDERS = { brisa, ceiba, pacifico };
+Object.assign(Builder.prototype, furniture);
 
 /**
  * Build a design as a THREE.Group in house-local metres (see the header).
