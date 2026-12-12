@@ -1159,6 +1159,19 @@ export function buildHouse(THREE, designId, opts = {}) {
   return group;
 }
 
+/**
+ * Run a design's builder without baking: the Builder holds its raw parts (B.take) and
+ * door openings (B.doors). Used for the neighbourhood's empty shells (town.js); kit is
+ * only needed for indoor plants, so a bare one is enough.
+ */
+export function buildBuilderParts(THREE, designId, opts = {}) {
+  const build = BUILDERS[designId];
+  if (!build) throw new Error(`unknown design ${designId}`);
+  const B = new Builder(THREE, opts.kit || { foliage: null }, STYLES[designId]);
+  B.info = build(B, opts.rearSpace ?? 0);
+  return B;
+}
+
 /** Free a house built by buildHouse: its geometries (and its kit, if it owns one). */
 export function disposeHouse(group) {
   group.traverse((o) => { if (o.isMesh) o.geometry.dispose(); });
