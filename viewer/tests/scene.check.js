@@ -5,6 +5,7 @@ import { DESIGNS, fitDesign } from "../js/houses.js";
 import { pointInPolygon, distToPolygon } from "../js/geo.js";
 import { STRINGS } from "../js/i18n.js";
 import { webglAvailable } from "../js/webgl.js";
+import { auditDesign } from "./audit.js";
 
 const notes = document.getElementById("notes");
 const note = (s) => { notes.textContent += s + "\n"; };
@@ -234,6 +235,27 @@ test("app 3D overlay: map is inert while open, focus moves in, and returns to 'V
   assert(!doc().querySelector("[inert]"), "nothing inert after close");
   const focused = await waitFor(() => doc().activeElement && doc().activeElement.getAttribute("data-action") === "3d", 2000);
   assert(focused, `focus back on 'Ver en 3D' (now ${doc().activeElement && doc().activeElement.outerHTML.slice(0, 60)})`);
+});
+
+test("furniture audit: nothing through walls, overlapping, blocking doors or windows; doors swing clear", () => {
+  for (const d of DESIGNS) {
+    const issues = auditDesign(d.id);
+    assert(issues.length === 0, `${d.id}: ${issues.join("; ")}`);
+  }
+});
+
+test("interior doors start open, exterior doors closed, and every leaf has an opening id", async () => {
+  const s = getScene();
+  const lot = site.lots.find((l) => l.id === "a-12");
+  for (const d of DESIGNS) {
+    s.open(lot, d.id);
+    const doors = s.debug.house.userData.doors;
+    assert(doors.some((x) => x.interior) && doors.some((x) => !x.interior), `${d.id}: has both kinds`);
+    for (const x of doors) {
+      assert(x.oid > 0, `${d.id}: opening id`);
+      assert(x.interior ? Math.abs(x.angle) > 1.4 : x.angle === 0, `${d.id}: door #${x.oid} starts ${x.interior ? "open" : "closed"}`);
+    }
+  }
 });
 
 await run([]);

@@ -193,7 +193,7 @@ export function createWalker({ roots, doors = [], doorParent = null, start, yaw 
     for (const a of doorAnims) if (a.d === d) doorAnims.delete(a);
     const opening = Math.abs(d.angle) < Math.abs(d.open) / 2;
     // twin leaves of one doorway open together
-    const twins = doors.filter((o) => o !== d && o.centre.distanceTo(d.centre) < 1.4 && Math.abs(o.centre.y - d.centre.y) < 0.1);
+    const twins = doors.filter((o) => o !== d && o.oid !== undefined && o.oid === d.oid);
     for (const x of [d, ...twins]) doorAnims.add({ d: x, from: x.angle, to: opening ? x.open : 0, t: 0 });
   }
 
@@ -212,7 +212,11 @@ export function createWalker({ roots, doors = [], doorParent = null, start, yaw 
     isOpen(d) { return Math.abs(d.angle) >= Math.abs(d.open) / 2; },
     dispose() {
       geo.dispose();
-      for (const d of doors) { d.angle = 0; d.pivot.matrix.copy(d.base); d.pivot.matrixWorldNeedsUpdate = true; }
+      for (const d of doors) {
+        d.angle = d.initial || 0;
+        d.pivot.matrix.copy(d.base).multiply(new THREE.Matrix4().makeRotationY(d.angle));
+        d.pivot.matrixWorldNeedsUpdate = true;
+      }
     },
   };
 }

@@ -40,6 +40,7 @@ const MAT_DEFS = {
   water: { color: 0xffffff, map: "water", roughness: 0.03, metalness: 0.05, envMapIntensity: 1.5 },
   poolEdge: { color: 0xf1ebdf, map: "concrete", roughness: 0.85 },
   metal: { color: 0x2a3135, roughness: 0.4, metalness: 0.6 },
+  doorInner: { color: 0xf3efe7, roughness: 0.55 },
   fabric: { color: 0xbfb19b, roughness: 0.95 },
   linen: { color: 0xf4f0e8, roughness: 0.95 },
   cabinet: { color: 0xe9e2d5, roughness: 0.7 },
@@ -215,7 +216,12 @@ export class Builder {
     this.parts = new Map();
     this.m = new THREE.Matrix4();
     this.layer = "main"; // default layer for parts added without one
-    this.doors = []; // exterior door leaves: built as hinged objects in bake()
+    this.doors = []; // door leaves: built as hinged objects in bake()
+    this._oid = 0; // opening id (twin leaves share one)
+    // what was built where, for door swings and the furniture audit (house-local AABBs)
+    this.solids = { walls: [], windows: [], doorways: [], pieces: [] };
+    this._piece = null; // furniture piece being built
+    this._wall = 0; // > 0 while building walls
   }
 
   add(geo, mat, layer = this.layer) {
@@ -231,6 +237,7 @@ export class Builder {
     if (w < 1e-4 || h < 1e-4 || d < 1e-4) return null;
     const g = boxGeo(this.T, w, h, d);
     g.translate((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2);
+    if (this._piece) this._piece.boxes.push({ mat, min: [Math.min(x0, x1), Math.min(y0, y1), Math.min(z0, z1)], max: [Math.max(x0, x1), Math.max(y0, y1), Math.max(z0, z1)] });
     return this.add(g, mat, layer);
   }
 
@@ -241,10 +248,16 @@ export class Builder {
     const g = boxGeo(this.T, w, h, d);
     g.translate((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2);
     g.applyMatrix4(m);
+    if (this._wall) {
+      g.computeBoundingBox();
+      const bb = g.boundingBox;
+      this.solids.walls.push({ mat, layer: layer || this.layer, min: bb.min.toArray(), max: bb.max.toArray() });
+    }
     return this.add(g, mat, layer);
   }
 
   cyl(mat, x, z, r, y0, y1, seg = 12, layer) {
+    if (this._piece) this._piece.boxes.push({ mat, min: [x - r, y0, z - r], max: [x + r, y1, z + r] });
     const g = new this.T.CylinderGeometry(r, r, y1 - y0, seg, 1);
     g.translate(x, (y0 + y1) / 2, z);
     return this.add(g, mat, layer);
@@ -271,6 +284,12 @@ export class Builder {
     const ops = openings.map((o) => ({ ...OPENING_DEFAULTS[o.kind], ...o })).sort((p, q) => p.s - q.s);
     let cur = 0;
     const ht = t / 2;
+    this._wall++;
+    for (const o of ops) {
+      const c = [[o.s, o.y, -ht], [o.s + o.w, o.y + o.h, ht]].map(([px, py, pz]) => new THREE.Vector3(px, py, pz).applyMatrix4(m));
+      const box = { kind: o.kind, layer, min: [0, 1, 2].map((k) => Math.min(c[0].getComponent(k), c[1].getComponent(k))), max: [0, 1, 2].map((k) => Math.max(c[0].getComponent(k), c[1].getComponent(k))) };
+      (o.kind === "door" || o.kind === "open" ? this.solids.doorways : this.solids.windows).push(box);
+    }
     for (const o of ops) {
       const s0 = Math.max(cur, o.s), s1 = Math.min(L, o.s + o.w);
       if (s0 > cur) this.boxM(mat, m, cur, 0, -ht, s0, h, ht, layer);
@@ -280,6 +299,7 @@ export class Builder {
       if (o.kind !== "open") this.fill(m, { ...o, s: s0, w: s1 - s0 }, t, out, layer, style);
     }
     if (cur < L) this.boxM(mat, m, cur, 0, -ht, L, h, ht, layer);
+    this._wall--;
   }
 
   /** Window/door/glazing inside an opening, in wall-local coordinates. */
@@ -297,10 +317,11 @@ export class Builder {
       // leaves are hinged objects (they open in the walk-through): recorded here, built in bake()
       const leaves = o.w >= 1.15 ? 2 : 1;
       const lw = (o.w - 2 * ft) / leaves;
+      const oid = ++this._oid;
       for (let i = 0; i < leaves; i++) {
         const a = x0 + ft + i * lw;
         const dir = leaves === 1 || i === 0 ? 1 : -1; // hinge on the leaf's outer jamb
-        this.doors.push({ m: m.clone(), hx: dir > 0 ? a : a + lw, lw, y0, y1: y1 - ft, wc, out, dir, mat: style.door, layer });
+        this.doors.push({ m: m.clone(), hx: dir > 0 ? a : a + lw, lw, y0, y1: y1 - ft, wc, out, dir, mat: style.door, layer, interior: !!o.interior, oid });
       }
       return;
     }
@@ -520,8 +541,36 @@ export class Builder {
     this.parts.clear();
     // door leaves: one pivot per leaf at its hinge; angle 0 = closed, `open` = swung inward
     const doors = [];
+    // Which way an interior door swings: the side where its sweep hits the least
+    // furniture and wall. Exterior doors always swing inward.
+    const solidBoxes = this.solids.pieces.flatMap((p) => p.boxes).filter((b) => !/^art|lampGlow|mirror|rug|bathTile/.test(b.mat));
+    const inBox = (p, b, e) => p.x > b.min[0] - e && p.x < b.max[0] + e && p.y > b.min[1] - e && p.y < b.max[1] + e && p.z > b.min[2] - e && p.z < b.max[2] + e;
+    const sweepHits = (d, o) => {
+      const base = d.m.clone().multiply(new THREE.Matrix4().makeTranslation(d.hx, d.y0, d.wc));
+      const open = d.dir * o * (Math.PI / 2), R = new THREE.Matrix4(), p = new THREE.Vector3();
+      let n = 0;
+      for (let k = 1; k <= 9; k++) {
+        R.copy(base).multiply(new THREE.Matrix4().makeRotationY((open * k) / 9));
+        for (let r = 0.12; r <= d.lw + 1e-6; r += 0.12) {
+          for (const yy of [0.25, 1.0, 1.8]) {
+            p.set(d.dir * r, yy, 0).applyMatrix4(R);
+            for (const b of solidBoxes) if (inBox(p, b, 0.02)) n++;
+            if (k >= 3) for (const b of this.solids.walls) if (inBox(p, b, -0.01)) n++;
+          }
+        }
+      }
+      return n;
+    };
+    const swings = [];
     for (const d of this.doors) {
-      const s = d.dir, lw = d.lw, h = d.y1 - d.y0, o = d.out;
+      const s = d.dir, lw = d.lw, h = d.y1 - d.y0;
+      let o = d.out, hit = 0;
+      if (d.interior) {
+        const a = sweepHits(d, d.out), b = sweepHits(d, -d.out);
+        if (b < a) o = -d.out;
+        hit = Math.min(a, b);
+      }
+      swings.push({ oid: d.oid, interior: d.interior, hits: hit });
       const leaf = [
         [s > 0 ? 0.005 : -lw + 0.005, 0, -0.025, s > 0 ? lw - 0.005 : -0.005, h, 0.025],
         // raised panels on the outside face
@@ -540,16 +589,21 @@ export class Builder {
       const base = d.m.clone().multiply(new THREE.Matrix4().makeTranslation(d.hx, d.y0, d.wc));
       const pivot = new THREE.Group();
       pivot.matrixAutoUpdate = false;
-      pivot.matrix.copy(base);
+      const openAngle = s * o * (Math.PI / 2) * 0.95;
+      const initial = d.interior ? openAngle : 0; // staged like a show home: inside doors open
+      pivot.matrix.copy(base).multiply(new THREE.Matrix4().makeRotationY(initial));
       pivot.add(mesh);
       group.add(pivot);
       if (d.layer === "upper") upperParts.push(mesh);
       if (d.layer === "roof") roofParts.push(mesh);
       // centre of the closed leaf (house-local), for "is a door in front of me?"
       const centre = new THREE.Vector3(s * lw / 2, h / 2, 0).applyMatrix4(base);
-      doors.push({ pivot, mesh, base, open: s * o * (Math.PI / 2) * 0.95, angle: 0, width: lw, centre });
+      doors.push({ pivot, mesh, base, open: openAngle, angle: initial, initial, width: lw, centre, oid: d.oid, interior: d.interior });
     }
     this.doors = [];
+    group.userData.solids = this.solids;
+    group.userData.doorSwings = swings;
+    this.solids = { walls: [], windows: [], doorways: [], pieces: [] };
     group.userData.lights = this.lights || [];
     this.lights = [];
     group.userData.roofParts = roofParts;
@@ -570,9 +624,16 @@ const FL_LOW = 0.45;
 
 const opening = (s, w = 0.85) => ({ s, w, kind: "open" });
 
-/** 12 cm partitions: [[a, b, openings?], ...] on one floor. */
+/**
+ * 12 cm partitions: [[a, b, openings?], ...] on one floor. Openings up to 1 m wide get a
+ * hinged interior door; wider ones stay open (open-plan living).
+ */
 function partitions(B, y0, h, list) {
-  for (const [a, b, open = []] of list) B.wall({ a, b, y0, h, t: 0.12, mat: "interior", openings: open });
+  const style = { ...B.style, door: "doorInner" };
+  for (const [a, b, open = []] of list) {
+    const openings = open.map((o) => (o.kind === "open" && o.w <= 1.0 ? { ...o, kind: "door", h: 2.1, interior: true } : o));
+    B.wall({ a, b, y0, h, t: 0.12, mat: "interior", openings, style });
+  }
 }
 
 /** Brisa: 10 × 8.5 = 85 m² enclosed, plus a 10 × 2 front porch under the same gable. */
@@ -595,24 +656,26 @@ function brisa(B) {
   ]);
   const yC = yW - 0.04; // ceiling underside
   // living: sofa against the partition, rug, coffee table, art; dining under a pendant
-  B.rug(0.6, 3.6, 2.9, 5.3, FL);
-  B.sofa(0.5, 5.45, 2.9, 6.34, FL, "z1");
-  B.table(1.1, 4.25, 2.3, 4.85, FL, 0.42);
-  B.art(1.7, 6.34, FL + 1.65, "-z", 1.0, 0.7, "art1");
+  B.rug(0.35, 3.6, 2.5, 5.3, FL);
+  B.sofa(0.3, 5.45, 2.4, 6.34, FL, "z1"); // clear of the bedroom door at x 2.6
+  B.table(0.85, 4.25, 1.95, 4.85, FL, 0.42);
+  B.art(1.35, 6.34, FL + 1.65, "-z", 1.0, 0.7, "art1");
   B.plant(0.45, 2.45, FL, 1.1);
   B.dining(6.3, 3.35, 7.9, 4.3, FL, yC);
   // kitchen along the right wall: sink under the window, fridge at the back
   B.kitchen(9.3, 2.1, 9.9, 5.6, FL, "x1", { fridge: true, uppers: false, sink: 0.68, stove: 0.92 });
-  // bedrooms: beds against the back wall, nightstands with lamps, rugs
-  for (const [bx0, bx1] of [[0.9, 2.5], [7.2, 8.8]]) {
-    B.rug(bx0 - 0.4, 7.4, bx1 + 0.4, 9.6, FL, "rugBlue");
-    B.bed(bx0, 8.3, bx1, 10.35, FL, "z1");
-    B.nightstand(bx0 - 0.32, 10.12, FL);
-    B.nightstand(bx1 + 0.32, 10.12, FL);
-  }
+  // bedrooms: headboards against the solid bathroom partitions (windows stay clear)
+  B.rug(1.5, 7.3, 3.7, 9.5, FL, "rugBlue");
+  B.bed(2.1, 7.6, 4.14, 9.2, FL, "x1");
+  B.nightstand(3.9, 7.28, FL);
+  B.nightstand(3.9, 9.52, FL);
+  B.rug(6.5, 7.3, 8.7, 9.8, FL, "rugBlue");
+  B.bed(6.06, 7.9, 8.1, 9.5, FL, "x0");
+  B.nightstand(6.3, 7.58, FL);
+  B.nightstand(6.3, 9.82, FL);
   // bathroom: tiles, vanity, toilet, walk-in shower
-  B.bathFloor(4.27, 6.5, 5.93, 10.35, FL);
-  B.vanity(4.35, 9.85, 5.85, 10.35, FL, "z1");
+  B.bathFloor(4.27, 6.5, 5.93, 10.3, FL);
+  B.vanity(4.35, 9.8, 5.85, 10.3, FL, "z1");
   B.toilet(4.55, 7.65, FL, "x0");
   B.shower(4.95, 8.0, 5.93, 9.55, FL, "x0");
   // ceiling lights
@@ -685,41 +748,45 @@ function ceiba(B) {
   ]);
   const yC = yW - 0.04; // ceiling underside
   // sala: L of sofas, rug, coffee table, art; kitchen L and dining in the open plan
-  B.rug(5.9, 4.0, 8.7, 6.3, FL);
-  B.sofa(5.6, 6.44, 8.4, 7.34, FL, "z1");
-  B.sofa(5.24, 3.6, 6.14, 5.2, FL, "x0");
-  B.table(6.6, 4.6, 7.8, 5.3, FL, 0.42);
-  B.art(7.0, 7.34, FL + 1.65, "-z", 1.2, 0.8, "art2");
-  B.plant(5.5, 2.85, FL, 1.1);
+  // sofas along the left wall and under the front window: the walk from the front door to
+  // the hall and kitchen stays clear
+  B.rug(5.9, 3.7, 8.3, 5.7, FL);
+  B.sofa(5.22, 3.65, 6.12, 5.95, FL, "x0");
+  B.sofa(6.25, 2.62, 8.15, 3.52, FL, "z0");
+  B.table(6.55, 4.2, 7.75, 4.9, FL, 0.42);
+  B.art(9.94, 3.0, FL + 1.6, "-x", 0.6, 0.5, "art2");
+  B.plant(5.5, 2.95, FL, 1.1);
   B.plant(9.6, 7.0, FL, 0.9);
-  B.kitchen(12.4, 2.5, 14.9, 3.1, FL, "z0", { uppers: false, sink: 0.42, stove: 0 });
-  B.kitchen(14.3, 3.1, 14.9, 5.6, FL, "x1", { uppers: false, sink: 0, stove: 0.45 });
+  B.kitchen(12.4, 2.6, 14.8, 3.2, FL, "z0", { uppers: false, sink: 0.42, stove: 0 });
+  B.kitchen(14.2, 3.26, 14.8, 5.6, FL, "x1", { uppers: false, sink: 0, stove: 0.45 });
   B.dining(10.8, 5.4, 12.4, 6.4, FL, yC);
   // main bedroom and its bathroom
-  B.rug(11.6, 8.4, 14.2, 10.4, FL, "rugBlue");
-  B.bed(12.0, 9.0, 13.8, 11.14, FL, "z1");
-  B.nightstand(11.66, 10.9, FL);
-  B.nightstand(14.14, 10.9, FL);
-  B.bathFloor(10.47, 11.27, 14.88, 13.33, FL);
-  B.vanity(13.0, 12.75, 14.85, 13.33, FL, "z1");
-  B.toilet(14.5, 11.95, FL, "x1");
-  B.shower(10.47, 12.05, 11.9, 13.33, FL, "x1");
-  // second and third bedrooms
-  for (const [bx0, bx1] of [[6.0, 7.6], [1.2, 2.8]]) {
-    B.rug(bx0 - 0.4, 10.2, bx1 + 0.4, 12.4, FL, "rugBlue");
-    B.bed(bx0, 11.2, bx1, 13.33, FL, "z1");
-    B.nightstand(bx0 - 0.32, 13.08, FL);
-    B.nightstand(bx1 + 0.32, 13.08, FL);
-  }
+  B.rug(12.0, 8.4, 14.6, 10.4, FL, "rugBlue");
+  B.bed(12.4, 9.0, 14.2, 11.14, FL, "z1"); // clear of the bathroom door at x 10.8–11.5
+  B.nightstand(12.08, 10.9, FL);
+  B.nightstand(14.52, 10.9, FL);
+  B.bathFloor(10.47, 11.27, 14.8, 13.2, FL);
+  B.vanity(13.0, 12.68, 14.8, 13.2, FL, "z1");
+  B.toilet(14.45, 11.95, FL, "x1");
+  B.shower(10.47, 12.05, 11.9, 13.2, FL, "x1");
+  // second and third bedrooms: headboards on solid partitions, windows clear
+  B.rug(5.9, 9.9, 8.0, 12.1, FL, "rugBlue");
+  B.bed(6.3, 10.2, 8.34, 11.8, FL, "x1");
+  B.nightstand(8.1, 9.88, FL);
+  B.nightstand(8.1, 12.12, FL);
+  B.rug(2.5, 10.0, 4.6, 12.2, FL, "rugBlue");
+  B.bed(2.9, 10.3, 4.94, 11.9, FL, "x1");
+  B.nightstand(4.7, 9.98, FL);
+  B.nightstand(4.7, 12.22, FL);
   // shared bathroom
-  B.bathFloor(8.47, 8.87, 10.33, 13.33, FL);
-  B.vanity(8.55, 12.75, 10.3, 13.33, FL, "z1");
+  B.bathFloor(8.47, 8.87, 10.33, 13.2, FL);
+  B.vanity(8.55, 12.68, 10.3, 13.2, FL, "z1");
   B.toilet(9.98, 9.6, FL, "x1");
-  B.shower(8.47, 11.0, 9.6, 12.6, FL, "x1");
+  B.shower(8.47, 11.0, 9.6, 12.55, FL, "x1");
   // hall art and a plant by the side door
   B.art(4.0, 8.74, FL + 1.6, "-z", 0.8, 0.6, "art3");
   B.plant(0.5, 8.2, FL, 0.9);
-  for (const [x, z] of [[7.5, 4.9], [13.4, 4.0], [5.0, 8.1], [12.7, 9.2], [12.6, 12.3], [6.7, 10.2], [9.4, 10.4], [2.6, 10.2]]) B.ceilingLight(x, z, yC);
+  for (const [x, z] of [[7.5, 4.9], [13.4, 4.0], [5.0, 8.1], [13.3, 9.6], [12.6, 12.3], [6.9, 11.0], [9.4, 10.4], [3.0, 11.1]]) B.ceilingLight(x, z, yC);
   // corredor columns: round, white, square base and capital
   const col = (x, z, y0 = FL) => {
     B.box("trim", x - 0.17, y0, z - 0.17, x + 0.17, y0 + 0.18, z + 0.17);
@@ -784,20 +851,19 @@ function pacifico(B, rearSpace) {
   ]);
   for (let i = 0; i < 11; i++) B.box("wood", 5.15, FL, 0.6 + i * 0.25, 6.15, FL + (i + 1) * 0.29, 0.6 + (i + 1) * 0.25);
   // living: TV wall, sofas facing it, rug; dining toward the garden glass; kitchen + island
-  B.rug(9.3, 4.7, 13.7, 7.4, FL);
-  B.tvWall(9.4, 4.06, 13.0, 4.5, FL, "z0");
-  B.sofa(9.6, 6.75, 12.8, 7.65, FL, "z1");
-  B.sofa(13.92, 4.8, 14.82, 7.2, FL, "x1");
-  B.table(10.6, 5.45, 11.8, 6.05, FL, 0.42);
+  B.rug(8.6, 4.7, 12.9, 7.4, FL);
+  B.tvWall(8.9, 4.06, 11.2, 4.5, FL, "z0"); // clear of the study door at x 11.4
+  B.sofa(8.75, 6.75, 11.55, 7.65, FL, "z1");
+  B.sofa(11.9, 4.9, 12.8, 6.9, FL, "x1");
+  B.table(9.45, 5.45, 10.65, 6.05, FL, 0.42);
   B.dining(9.2, 9.8, 11.2, 10.8, FL, ySlab);
   B.plant(14.5, 11.5, FL, 1.2);
   B.kitchen(5.2, 5.7, 5.85, 11.9, FL, "x0", { fridge: true, uppers: false, sink: 0.7, stove: 0.3 });
-  B.counter(6.4, 7.0, 7.4, 10.0, FL);
-  for (const z of [7.5, 8.5, 9.5]) B.cyl("woodDark", 7.75, z, 0.18, FL + 0.62, FL + 0.67, 14), B.cyl("frameDark", 7.75, z, 0.025, FL, FL + 0.62, 6);
-  // study / bedroom 4
-  B.bed(12.4, 0.15, 14.2, 2.25, FL, "z0");
-  B.nightstand(12.08, 0.4, FL);
-  B.nightstand(14.52, 0.4, FL);
+  B.counter(6.7, 7.0, 7.3, 10.0, FL); // slim island: 85 cm to the run, 64 cm to the opening
+  // study / bedroom 4: headboard on the bathroom partition, under no window
+  B.bed(11.06, 0.9, 13.1, 2.5, FL, "x0");
+  B.nightstand(11.3, 0.58, FL);
+  B.nightstand(11.3, 2.82, FL);
   // full bath and half bath
   B.bathFloor(8.87, 0.15, 10.93, 2.35, FL);
   B.vanity(9.0, 0.15, 10.8, 0.7, FL, "z0");
@@ -846,16 +912,20 @@ function pacifico(B, rearSpace) {
     [[12.6, 5.2], [12.6, 8.9], [opening(0.6, 0.7)]], // main bedroom | its bath
   ]);
   const yF = yUp + 0.02; // upper floor surface
-  for (const [bx0, bx1] of [[8.8, 10.4], [12.5, 14.1]]) {
-    B.rug(bx0 - 0.4, 0.9, bx1 + 0.4, 3.0, yF, "rugBlue");
-    B.bed(bx0, 0.15, bx1, 2.2, yF, "z0");
-    B.nightstand(bx0 - 0.32, 0.4, yF);
-    B.nightstand(bx1 + 0.32, 0.4, yF);
-  }
-  B.rug(8.8, 5.8, 11.4, 7.9, yF);
-  B.bed(9.2, 6.8, 11.0, 8.85, yF, "z1");
-  B.nightstand(8.88, 8.6, yF);
-  B.nightstand(11.32, 8.6, yF);
+  // bedrooms 2 and 3 back to back on their shared partition (x 11.3), facing the glass
+  B.rug(8.8, 0.9, 10.9, 3.1, yF, "rugBlue");
+  B.bed(9.2, 1.2, 11.24, 2.8, yF, "x1");
+  B.nightstand(11.0, 0.88, yF);
+  B.nightstand(11.0, 3.12, yF);
+  B.rug(11.7, 0.9, 13.8, 3.1, yF, "rugBlue");
+  B.bed(11.36, 1.2, 13.4, 2.8, yF, "x0");
+  B.nightstand(11.6, 0.88, yF);
+  B.nightstand(11.6, 3.12, yF);
+  // main bedroom: headboard on the bathroom partition, facing the terrace glass
+  B.rug(8.3, 5.9, 10.5, 8.3, yF);
+  B.bed(7.66, 6.3, 9.7, 7.9, yF, "x0");
+  B.nightstand(7.9, 5.98, yF);
+  B.nightstand(7.9, 8.22, yF);
   B.art(10.1, 5.26, yF + 1.6, "+z", 1.2, 0.8, "art2");
   B.bathFloor(5.25, 5.27, 7.53, 8.85, yF);
   B.vanity(5.2, 8.35, 7.4, 8.85, yF, "z1");
@@ -926,7 +996,14 @@ const STYLES = {
 };
 
 const BUILDERS = { brisa, ceiba, pacifico };
-Object.assign(Builder.prototype, furniture);
+// Furniture pieces record their boxes (Builder.solids.pieces) for door swings and the audit.
+for (const [name, fn] of Object.entries({ ...furniture, counter: Builder.prototype.counter })) {
+  Builder.prototype[name] = name === "fbox" || name === "light" ? fn : function piece(...args) {
+    if (this._piece) return fn.apply(this, args); // part of a bigger piece
+    this._piece = { name, boxes: [], layer: this.layer };
+    try { return fn.apply(this, args); } finally { this.solids.pieces.push(this._piece); this._piece = null; }
+  };
+}
 
 /**
  * Build a design as a THREE.Group in house-local metres (see the header).
