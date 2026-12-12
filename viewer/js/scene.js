@@ -151,6 +151,9 @@ export function createScene(container, site, opts = {}) {
   // walk-through state (declared early: resize() reads it during setup)
   let walker = null, walkRaf = 0, walkLast = 0, walkDirty = false;
   const walkSaved = {};
+  // drive mode state
+  let driver = null, driveRaf = 0, driveLast = 0, driveDirty = false;
+  const driveSaved = {};
   let raf = 0, alive = true, baseFov = 38;
 
   // ---------------------------------------------------------------- loop
@@ -229,6 +232,7 @@ export function createScene(container, site, opts = {}) {
     renderer.setSize(w, h);
     if (composer) composer.setSize(w, h);
     if (walker) { walkCamera(); walkDirty = true; return; }
+    if (driver) { walkCamera(); driveDirty = true; return; }
     applyView(viewFov(S.view));
     if (S.lot) renderNow();
   }
@@ -261,13 +265,16 @@ export function createScene(container, site, opts = {}) {
     } else {
       scene.fog.color.copy(pal.horizon);
     }
-    // the shadow frustum (±34 m) follows the house, which can sit far from a big lot's centroid
-    const hc = S.houseCentre || S.centre;
+    placeSun();
+    if (S.sky && !real) paintSky(S.sky, pal, S.sunDir);
+  }
+  /** The shadow frustum (±34 m) follows the house (or the car while driving). */
+  function placeSun() {
+    const hc = S.shadowAt || S.houseCentre || S.centre;
     const c = new THREE.Vector3(hc[0], 0, -hc[1]);
     sun.target.position.copy(c);
     sun.position.copy(c).addScaledVector(S.sunDir, 160);
     sun.target.updateMatrixWorld();
-    if (S.sky && !real) paintSky(S.sky, pal, S.sunDir);
   }
 
   function buildEnvMap() {
@@ -499,7 +506,8 @@ export function createScene(container, site, opts = {}) {
       if (!S.foliage) S.foliage = foliageKit(THREE, Math.min(8, renderer.capabilities.getMaxAnisotropy()));
       S.kit.foliage = S.foliage;
     }
-    S.env = buildEnvironment(THREE, S.kit, site, lot);
+    // phones and low-memory devices: fewer detailed neighbours, and only the far blocks' cost
+    S.env = buildEnvironment(THREE, S.kit, site, lot, { light: tier === "lite" || mobile });
     scene.add(S.env.group);
     S.sky = makeSky(THREE, S.kit);
     if (real) {
@@ -731,6 +739,94 @@ export function createScene(container, site, opts = {}) {
     return { door: !!d, open: d ? walker.isOpen(d) : false };
   }
 
+  // ---------------------------------------------------------------- drive
+  // His own car on the street in front of the lot, with a chase camera.
+  const chase = { pos: new THREE.Vector3(), look: new THREE.Vector3(), tPos: new THREE.Vector3(), tLook: new THREE.Vector3(), fwd: new THREE.Vector3() };
+  function chaseTarget() {
+    const st = driver.state, f = driver.forward(chase.fwd);
+    const back = 6.4 + Math.min(2.2, Math.abs(st.v) * 0.14);
+    chase.tPos.set(st.x, st.z + 2.5, -st.y).addScaledVector(f, -back);
+    chase.tLook.set(st.x, st.z + 1.1, -st.y).addScaledVector(f, 2.8);
+  }
+  function driveLoop() {
+    driveLast = performance.now();
+    const step = (now) => {
+      driveRaf = 0;
+      if (!driver || S.photo) return;
+      const dt = Math.min(0.1, (now - driveLast) / 1000);
+      driveLast = now;
+      const moved = driver.update(dt);
+      chaseTarget();
+      const settle = chase.pos.distanceToSquared(chase.tPos) > 1e-4 || chase.look.distanceToSquared(chase.tLook) > 1e-4;
+      if (moved || settle || driveDirty) {
+        driveDirty = false;
+        chase.pos.lerp(chase.tPos, 1 - Math.exp(-dt * 4));
+        chase.look.lerp(chase.tLook, 1 - Math.exp(-dt * 8));
+        camera.position.copy(chase.pos);
+        camera.lookAt(chase.look);
+        const st = driver.state, sa = S.shadowAt;
+        if (!sa || Math.hypot(sa[0] - st.x, sa[1] - st.y) > 4) { S.shadowAt = [st.x, st.y]; placeSun(); }
+        renderNow();
+      }
+      driveRaf = requestAnimationFrame(step);
+    };
+    driveRaf = requestAnimationFrame(step);
+  }
+  async function startDrive() {
+    if (!S.lot || driver || walker || S.photo || !S.env || !S.env.roads) return false;
+    const { roadMap, createCar } = await import("./drive.js");
+    if (!S.lot || driver || walker || !S.env) return false;
+    if (!S.env.roadMap) S.env.roadMap = roadMap(S.env.roads, { highway: S.env.highway, lamps: S.env.lamps });
+    const start = S.env.roadMap.spawn(toWorld(S.frame, [S.frame.width / 2, -1]));
+    if (!start) return false;
+    if (S.cutaway) { S.cutaway = false; labelLayer.classList.remove("is-on"); syncLayers(false); }
+    for (const a of [...anims]) if (a.camera) anims.delete(a);
+    if (raf) cancelAnimationFrame(raf);
+    raf = 0;
+    controls.enabled = false;
+    driveSaved.pose = currentPose();
+    driver = createCar(THREE, S.kit, S.env.roadMap, start);
+    scene.add(driver.object);
+    walkCamera();
+    camera.near = 0.1;
+    camera.updateProjectionMatrix();
+    chaseTarget();
+    chase.pos.copy(chase.tPos);
+    chase.look.copy(chase.tLook);
+    camera.position.copy(chase.pos);
+    camera.lookAt(chase.look);
+    S.shadowAt = [start.x, start.y];
+    placeSun();
+    renderNow();
+    driveLoop();
+    return true;
+  }
+  function stopDrive() {
+    if (!driver) return;
+    if (driveRaf) cancelAnimationFrame(driveRaf);
+    driveRaf = 0;
+    driver.dispose();
+    driver = null;
+    S.shadowAt = null;
+    placeSun();
+    camera.near = 0.3;
+    applyView(viewFov("orbit"));
+    S.view = "orbit";
+    if (S.lot) {
+      setPose(driveSaved.pose || pose("orbit"));
+      controls.enabled = true;
+      controls.update();
+      renderNow();
+    }
+  }
+  /** Pedals and wheel: {throttle −1..1, steer −1..1 (left +), brake}. */
+  function driveInput(inp) { if (driver) Object.assign(driver.input, inp); }
+  /** {kmh, reverse} for the HUD. */
+  function driveState() {
+    if (!driver) return { kmh: 0, reverse: false };
+    return { kmh: driver.speedKmh, reverse: driver.state.v < -0.2 };
+  }
+
   /**
    * "Foto realista": path-trace the current view full-frame (no panel offsets). Returns
    * {done: Promise<dataURL|null>, stop(), cancel()}; call endPhoto() afterwards.
@@ -742,9 +838,11 @@ export function createScene(container, site, opts = {}) {
     raf = 0;
     for (const a of [...anims]) if (a.camera) anims.delete(a);
     controls.enabled = false;
-    if (walker) {
+    if (walker || driver) {
       if (walkRaf) cancelAnimationFrame(walkRaf); // the walk view is already full-frame
       walkRaf = 0;
+      if (driveRaf) cancelAnimationFrame(driveRaf);
+      driveRaf = 0;
     } else {
       const [w, h] = size();
       camera.clearViewOffset();
@@ -774,6 +872,11 @@ export function createScene(container, site, opts = {}) {
       walkLoop();
       return;
     }
+    if (driver) {
+      driveDirty = true;
+      driveLoop();
+      return;
+    }
     controls.enabled = true;
     applyView();
     if (S.lot) renderNow();
@@ -785,6 +888,7 @@ export function createScene(container, site, opts = {}) {
 
   function close() {
     stopWalk();
+    stopDrive();
     if (raf) cancelAnimationFrame(raf);
     raf = 0;
     anims.clear();
@@ -822,6 +926,8 @@ export function createScene(container, site, opts = {}) {
     open, setDesign, setHour, setView, setCutaway, setFloor, setInsets, relabel, close, dispose, photo, endPhoto,
     startWalk, stopWalk, walkLook, walkMove, walkRun, walkUse, walkState,
     get walking() { return !!walker; },
+    startDrive, stopDrive, driveInput, driveState,
+    get driving() { return !!driver; },
     get canPhoto() { return !!real; },
     get design() { return S.design; },
     get floors() { return S.house ? S.house.userData.floors : 1; },
@@ -854,6 +960,17 @@ export function createScene(container, site, opts = {}) {
         return walker.position.clone();
       },
       get fits() { return S.fits; },
+      get car() { return driver; },
+      /** Step the drive by hand (tests, background tabs): returns the car state. */
+      driveStep(dt = 1 / 60, n = 1) {
+        if (!driver) return null;
+        for (let i = 0; i < n; i++) driver.update(dt);
+        chaseTarget();
+        camera.position.copy(chase.tPos);
+        camera.lookAt(chase.tLook);
+        renderNow();
+        return { ...driver.state };
+      },
       renderNow,
       /** Average frames per second while orbiting continuously for `ms`. */
       benchmark(ms = 3000) {

@@ -301,7 +301,7 @@ export function paintSky(sky, pal, dir) {
 /**
  * Static surroundings for `lot`. Returns {group, centre (site), streetWidth, dispose()}.
  */
-export function buildEnvironment(THREE, kit, site, lot) {
+export function buildEnvironment(THREE, kit, site, lot, { light = false } = {}) {
   const group = new THREE.Group();
   group.name = "environment";
   const C = centroid(lot.polygon);
@@ -371,7 +371,7 @@ export function buildEnvironment(THREE, kit, site, lot) {
   // tree in most back gardens
   const trees = [], palms = [], shrubs = [];
   const tr = rng(Math.floor(hash01(lot.id, 17) * 1e9) + 3);
-  const town = buildTown(THREE, kit, site, lot, { tree: (p, s) => tree(p, s, tr) });
+  const town = buildTown(THREE, kit, site, lot, { near: light ? 40 : 60, shadows: !light, tree: (p, s) => tree(p, s, tr) });
   group.add(town.group);
 
   // vegetation in protection zones and parks
@@ -408,6 +408,13 @@ export function buildEnvironment(THREE, kit, site, lot) {
       if (t < 2 || t > fr.L - 2) continue;
       const side = k % 2 ? 1 : -1;
       const p = st.at(fr, t + 9, side * (fr.roadHalf + 0.55));
+      // not where a side street crosses (the lamp would stand in the roadway)
+      const crossing = st.roads.some((x) => {
+        if (x === fr) return false;
+        const dx = p[0] - x.c0[0], dy = p[1] - x.c0[1], tt = dx * x.u[0] + dy * x.u[1];
+        return tt > -1 && tt < x.L + 1 && Math.abs(dx * x.n[0] + dy * x.n[1]) < x.roadHalf + 1;
+      });
+      if (crossing) continue;
       const dir = [-side * fr.n[0], side * fr.n[1]]; // toward the roadway, three.js axes
       st.lamps.push({ x: p[0], z: -p[1], y: 0.15, s: 1, ry: Math.atan2(dir[0], dir[1]) });
     }
@@ -424,6 +431,8 @@ export function buildEnvironment(THREE, kit, site, lot) {
     streetWidth: fr ? fr.s.width : 11,
     town,
     roads: st.roads,
+    lamps: st.lamps,
+    highway: site.highway ? site.highway.polygon : null,
     dispose() { town.dispose(); disposeTree(group); },
   };
 }

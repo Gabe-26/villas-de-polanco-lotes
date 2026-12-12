@@ -25,6 +25,8 @@ const OUTSIDE = new Set([
   "frameDark", "carBody", "carGlass", "tyre", "glass",
 ]);
 const WALLS = new Set(["plasterWhite", "plasterWarm", "plasterSand"]);
+// far blocks: colours for materials whose look comes mostly from their texture
+const FAR_COLOURS = { tile: 0xa65a40, shellGlass: 0x34444b };
 const WALL_OF = { brisa: "plasterWarm", ceiba: "plasterSand", pacifico: "plasterWhite" };
 
 // gentle wall tints (multiplied with the design's plaster colour), one per lot
@@ -93,12 +95,13 @@ function wallTop(THREE, parts, layer) {
 }
 
 /**
- * buildTown(THREE, kit, site, lot, {near}) → {group, houses, trees, update(camera), dispose()}
+ * buildTown(THREE, kit, site, lot, {near, shadows}) → {group, houses, trees, update(camera), dispose()}
+ * near: detail radius (m) around the camera; shadows: near shells cast shadows.
  * lot: the lot being viewed (left empty here: the scene puts its own house there).
  * houses: [{lot, frame, design, offset, w, d}] for collision and paths.
  * trees: back-garden tree items (world positions) for the environment's tree instancing.
  */
-export function buildTown(THREE, kit, site, lot, { near = 95, tree } = {}) {
+export function buildTown(THREE, kit, site, lot, { near = 60, shadows = true, tree } = {}) {
   const group = new THREE.Group();
   group.name = "town";
   const MZ = new THREE.Matrix4().makeScale(1, 1, -1);
@@ -129,16 +132,41 @@ export function buildTown(THREE, kit, site, lot, { near = 95, tree } = {}) {
     houses.push(h);
   }
 
-  // geometry per design: detailed shell and far block, merged per material
+  // geometry per design: detailed shell merged per material; the far block is one mesh
+  // per design, its materials baked into vertex colours (one draw call instead of six)
   const sets = []; // {design, lod: "near"|"far", mesh, wall}
   const tint = new THREE.Color();
+  const farMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.88, metalness: 0 });
+  farMat.name = "townFar";
+  const farColour = (mat) => {
+    if (FAR_COLOURS[mat]) return new THREE.Color(FAR_COLOURS[mat]);
+    const m = kit.get(mat);
+    return m && m.color ? m.color.clone() : new THREE.Color(0xdddddd);
+  };
   for (const design of DESIGNS) {
     const mine = houses.filter((h) => h.design === design.id);
     if (!mine.length) continue;
     const shell = shellParts(THREE, design.id, MZ);
     const tops = [wallTop(THREE, shell, "main") || 3, wallTop(THREE, shell, "upper") || 6];
     const far = massParts(THREE, kit, design, tops, MZ);
-    for (const [lod, parts] of [["near", shell], ["far", far]]) {
+    {
+      const geoms = far.map((p) => {
+        const c = farColour(p.mat), g = p.geometry, n = g.attributes.position.count;
+        const a = new Float32Array(n * 3);
+        for (let i = 0; i < n; i++) a.set([c.r, c.g, c.b], i * 3);
+        g.setAttribute("color", new THREE.BufferAttribute(a, 3));
+        return g;
+      });
+      const mesh = new THREE.InstancedMesh(mergeGeometries(THREE, geoms), farMat, mine.length);
+      mesh.name = `town-${design.id}-far`;
+      mesh.count = 0;
+      mesh.castShadow = false;
+      mesh.receiveShadow = true;
+      mine.forEach((h, i) => mesh.setColorAt(i, tint.setRGB(...h.tint)));
+      group.add(mesh);
+      sets.push({ design: design.id, lod: "far", mesh, wall: true });
+    }
+    for (const [lod, parts] of [["near", shell]]) {
       const by = new Map();
       for (const p of parts) { if (!by.has(p.mat)) by.set(p.mat, []); by.get(p.mat).push(p.geometry); }
       for (const [mat, geoms] of by) {
@@ -146,7 +174,7 @@ export function buildTown(THREE, kit, site, lot, { near = 95, tree } = {}) {
         const mesh = new THREE.InstancedMesh(g, kit.get(mat), mine.length);
         mesh.name = `town-${design.id}-${lod}-${mat}`;
         mesh.count = 0;
-        mesh.castShadow = lod === "near" && mat !== "shellGlass" && mat !== "glassRail";
+        mesh.castShadow = shadows && mat !== "shellGlass" && mat !== "glassRail";
         mesh.receiveShadow = true;
         const wall = WALLS.has(mat);
         if (wall) {
@@ -211,6 +239,7 @@ export function buildTown(THREE, kit, site, lot, { near = 95, tree } = {}) {
     },
     dispose() {
       for (const s of sets) { s.mesh.geometry.dispose(); s.mesh.dispose(); }
+      farMat.dispose();
       if (group.parent) group.parent.remove(group);
     },
   };
