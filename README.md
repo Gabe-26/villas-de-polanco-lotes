@@ -60,3 +60,12 @@ To publish changes after committing them on `main`:
 ```powershell
 git subtree push --prefix viewer origin gh-pages
 ```
+
+## Credits
+
+Photographic textures and the sky HDRI are from [Poly Haven](https://polyhaven.com)
+(CC0, public domain): clay_roof_tiles_02, white_plaster_02, brown_planks_05,
+terracotta_floor_tiles, floor_tiles_06, concrete_pavement, asphalt_02, leafy_grass,
+concrete_floor_01 and qwantani_afternoon_puresky. The "Foto realista" photo mode uses
+[three-gpu-pathtracer](https://github.com/gkjohnson/three-gpu-pathtracer) (MIT).
+Add `?lite` to the URL to force the lighter look, `?hq` to force the realistic one.
