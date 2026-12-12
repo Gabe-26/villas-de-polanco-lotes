@@ -49,3 +49,14 @@ Without one, it shows the message for the buyer to copy.
 `viewer/` is a static site. Any static host can serve it unchanged, for example GitHub
 Pages, Netlify or Cloudflare Pages. GitHub Pages on a private repository needs a paid
 GitHub plan.
+
+## Live site
+
+https://gabe-26.github.io/villas-de-polanco-lotes/ (GitHub Pages, served from the
+`gh-pages` branch, which holds only the `viewer/` folder).
+
+To publish changes after committing them on `main`:
+
+```powershell
+git subtree push --prefix viewer origin gh-pages
+```
