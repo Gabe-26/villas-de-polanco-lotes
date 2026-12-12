@@ -176,7 +176,7 @@
 
 /* views: a segmented control */
 .v3d__views {
-  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 3px;
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 3px;
   padding: 3px;
   border-radius: 13px;
   background: light-dark(#f1ebdf, #173640);
@@ -331,3 +331,40 @@
 .v3d__photo-hint { margin: 0; font-size: 0.875rem; color: var(--ink-soft, var(--ink-faint)); }
 .v3d__photo-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .v3d__photo-actions .btn { justify-content: center; text-align: center; text-decoration: none; }
+
+/* First-person walk-through */
+.v3d.is-walk .v3d__dock, .v3d.is-walk .v3d__bar, .v3d.is-walk .v3d__floors, .v3d.is-walk .v3d__hint { visibility: hidden; }
+.v3d.is-photo .v3d__walk { visibility: hidden; }
+.v3d__walk { position: absolute; inset: 0; z-index: 4; pointer-events: none; }
+.v3d__walk > * { pointer-events: auto; }
+.v3d__walk-exit {
+  position: absolute; top: max(14px, env(safe-area-inset-top)); left: 14px;
+  background: var(--panel); color: var(--ink); box-shadow: 0 4px 14px rgb(0 0 0 / 0.18);
+}
+.v3d__walk-photo {
+  position: absolute; top: max(14px, env(safe-area-inset-top)); right: 14px;
+  width: 48px; min-width: 48px; padding: 0; justify-content: center;
+  background: var(--panel); color: var(--ink); box-shadow: 0 4px 14px rgb(0 0 0 / 0.18);
+}
+.v3d__walk-hint {
+  position: absolute; top: max(72px, calc(env(safe-area-inset-top) + 60px)); left: 50%; transform: translateX(-50%);
+  margin: 0; padding: 6px 12px; border-radius: 999px; max-width: min(92vw, 560px); text-align: center;
+  font-size: 0.8125rem; background: rgb(10 28 32 / 0.55); color: #f4f1ea; pointer-events: none;
+}
+.v3d__walk-door {
+  position: absolute; bottom: max(28px, env(safe-area-inset-bottom)); left: 50%; transform: translateX(-50%);
+  box-shadow: 0 6px 18px rgb(0 0 0 / 0.25);
+}
+.v3d__stick {
+  position: absolute; left: 22px; bottom: max(22px, env(safe-area-inset-bottom));
+  width: 128px; height: 128px; border-radius: 50%;
+  background: rgb(255 255 255 / 0.18); border: 2px solid rgb(255 255 255 / 0.55);
+  box-shadow: 0 4px 16px rgb(0 0 0 / 0.18); touch-action: none;
+  display: none;
+}
+@media (pointer: coarse) { .v3d__stick { display: block; } }
+.v3d__stick-knob {
+  position: absolute; left: 50%; top: 50%; width: 56px; height: 56px; margin: -28px 0 0 -28px;
+  border-radius: 50%; background: rgb(255 255 255 / 0.9); box-shadow: 0 2px 8px rgb(0 0 0 / 0.25);
+}
+.v3d.is-walk .v3d__stage { touch-action: none; cursor: grab; }

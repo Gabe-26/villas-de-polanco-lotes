@@ -212,6 +212,7 @@ export class Builder {
     this.parts = new Map();
     this.m = new THREE.Matrix4();
     this.layer = "main"; // default layer for parts added without one
+    this.doors = []; // exterior door leaves: built as hinged objects in bake()
   }
 
   add(geo, mat, layer = this.layer) {
@@ -290,14 +291,13 @@ export class Builder {
     b(F, x1 - ft, y0, fz0, x1, y1, fz1);
     b(F, x0 + ft, y1 - ft, fz0, x1 - ft, y1, fz1);
     if (o.kind === "door") {
+      // leaves are hinged objects (they open in the walk-through): recorded here, built in bake()
       const leaves = o.w >= 1.15 ? 2 : 1;
       const lw = (o.w - 2 * ft) / leaves;
       for (let i = 0; i < leaves; i++) {
         const a = x0 + ft + i * lw;
-        b(style.door, a + 0.005, y0, wc - 0.025, a + lw - 0.005, y1 - ft, wc + 0.025);
-        // raised panel lines read as a crafted door
-        b(style.door, a + 0.12, y0 + 0.2, wc + out * 0.025, a + lw - 0.12, y0 + 0.95, wc + out * 0.04);
-        b(style.door, a + 0.12, y0 + 1.15, wc + out * 0.025, a + lw - 0.12, y1 - ft - 0.2, wc + out * 0.04);
+        const dir = leaves === 1 || i === 0 ? 1 : -1; // hinge on the leaf's outer jamb
+        this.doors.push({ m: m.clone(), hx: dir > 0 ? a : a + lw, lw, y0, y1: y1 - ft, wc, out, dir, mat: style.door, layer });
       }
       return;
     }
@@ -538,8 +538,41 @@ export class Builder {
       if (layer === "upper") upperParts.push(mesh);
     }
     this.parts.clear();
+    // door leaves: one pivot per leaf at its hinge; angle 0 = closed, `open` = swung inward
+    const doors = [];
+    for (const d of this.doors) {
+      const s = d.dir, lw = d.lw, h = d.y1 - d.y0, o = d.out;
+      const leaf = [
+        [s > 0 ? 0.005 : -lw + 0.005, 0, -0.025, s > 0 ? lw - 0.005 : -0.005, h, 0.025],
+        // raised panels on the outside face
+        [s > 0 ? 0.12 : -lw + 0.12, 0.2, o * 0.025, s > 0 ? lw - 0.12 : -0.12, 0.95, o * 0.04],
+        [s > 0 ? 0.12 : -lw + 0.12, 1.15, o * 0.025, s > 0 ? lw - 0.12 : -0.12, h - 0.2, o * 0.04],
+        // handle
+        [s > 0 ? lw - 0.16 : -lw + 0.1, 0.98, -0.07, s > 0 ? lw - 0.1 : -lw + 0.16, 1.04, 0.07],
+      ].map(([a0, b0, c0, a1, b1, c1]) => {
+        const g = boxGeo(THREE, Math.abs(a1 - a0), Math.abs(b1 - b0), Math.abs(c1 - c0));
+        g.translate((a0 + a1) / 2, (b0 + b1) / 2, (c0 + c1) / 2);
+        return g;
+      });
+      const mesh = new THREE.Mesh(mergeGeometries(THREE, leaf), this.kit.get(d.mat, d.layer));
+      mesh.castShadow = true; mesh.receiveShadow = true;
+      mesh.userData.door = true;
+      const base = d.m.clone().multiply(new THREE.Matrix4().makeTranslation(d.hx, d.y0, d.wc));
+      const pivot = new THREE.Group();
+      pivot.matrixAutoUpdate = false;
+      pivot.matrix.copy(base);
+      pivot.add(mesh);
+      group.add(pivot);
+      if (d.layer === "upper") upperParts.push(mesh);
+      if (d.layer === "roof") roofParts.push(mesh);
+      // centre of the closed leaf (house-local), for "is a door in front of me?"
+      const centre = new THREE.Vector3(s * lw / 2, h / 2, 0).applyMatrix4(base);
+      doors.push({ pivot, mesh, base, open: s * o * (Math.PI / 2) * 0.95, angle: 0, width: lw, centre });
+    }
+    this.doors = [];
     group.userData.roofParts = roofParts;
     group.userData.upperParts = upperParts;
+    group.userData.doors = doors;
     group.userData.tris = tris;
     return group;
   }
@@ -602,6 +635,7 @@ function brisa(B) {
   B.gable("wood", 0, w, yW, yR - 0.17, 0.2, 0.18);
   B.gable("plasterWarm", 0, w, yW, yR - 0.17, d - 0.1, 0.2);
   B.box("ceiling", 0, yW - 0.03, -0.55, w, yW, z0, "roof");
+  B.box("interior", 0.1, yW - 0.04, z0 + 0.1, w - 0.1, yW, d - 0.1, "roof"); // ceiling inside
   B.box("trim", 4.45, yW + 0.85, 0.05, 5.55, yW + 1.55, 0.12, "roof");
   for (let y = yW + 0.92; y < yW + 1.5; y += 0.1) B.box("teal", 4.52, y, 0.02, 5.48, y + 0.05, 0.08, "roof");
   return {
@@ -678,6 +712,9 @@ function ceiba(B) {
   const pitch = (21 * Math.PI) / 180, ov = 0.7;
   const yEdge = yW + 0.15 - ov * Math.tan(pitch);
   B.hipRoof(-ov, -ov, w + ov, d + ov, yEdge, pitch);
+  // ceilings inside (roof layer: hidden in plan view)
+  B.box("interior", 5.1, yW - 0.04, 2.5, w - 0.1, yW, d - 0.1, "roof");
+  B.box("interior", 0.1, yW - 0.04, 7.5, 5.1, yW, d - 0.1, "roof");
   return {
     rooms: [
       { name_key: "room_living", at: [7.4, 4.3] },
@@ -741,9 +778,19 @@ function pacifico(B, rearSpace) {
 
   // --- upper floor (layer "upper": hidden for the ground-floor plan)
   B.layer = "upper";
-  B.box("trim", x0 - 0.15, ySlab, -0.15, w + 0.15, yUp, d + 0.6); // ground-floor ceiling slab
+  // ground-floor ceiling slab, with the stairwell left open (x 5.2–6.25, z 0.5–3.45)
+  const sx0 = 5.2, sx1 = 6.25, sz0 = 0.5, sz1 = 3.45;
+  B.box("trim", x0 - 0.15, ySlab, -0.15, sx0, yUp, d + 0.6);
+  B.box("trim", sx1, ySlab, -0.15, w + 0.15, yUp, d + 0.6);
+  B.box("trim", sx0, ySlab, -0.15, sx1, yUp, sz0);
+  B.box("trim", sx0, ySlab, sz1, sx1, yUp, d + 0.6);
   B.box("roofFlat", x0 + 0.1, yUp, dUp, w - 0.1, yUp + 0.02, d + 0.5); // roof terrace
-  B.box("floor", x0 + 0.1, yUp, 0.1, w - 0.1, yUp + 0.02, dUp - 0.1);
+  B.box("floor", sx1, yUp, 0.1, w - 0.1, yUp + 0.02, dUp - 0.1);
+  B.box("floor", x0 + 0.1, yUp, sz1, sx1, yUp + 0.02, dUp - 0.1);
+  // railing along the open side of the stairwell
+  B.box("metal", sx1 - 0.03, yUp + 0.02, sz0, sx1 + 0.03, yUp + 0.95, sz0 + 0.04);
+  B.box("metal", sx1 - 0.03, yUp + 0.92, sz0, sx1 + 0.03, yUp + 0.97, sz1);
+  B.box("glassRail", sx1 - 0.01, yUp + 0.02, sz0, sx1 + 0.01, yUp + 0.92, sz1);
   B.outline([[x0, 0], [w, 0], [w, dUp], [x0, dUp]], [
     { open: [{ s: 3.0, w: 3.0, kind: "glass", y: 0.4, h: 2.0 }, { s: 6.7, w: 2.8, kind: "glass", y: 0.4, h: 2.0 }] },
     { open: [{ s: 1.4, w: 1.2, kind: "window" }, { s: 6.4, w: 0.8, kind: "high", y: 1.5, h: 0.6 }] },

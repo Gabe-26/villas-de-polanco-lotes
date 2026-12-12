@@ -39,6 +39,8 @@ const ICON = {
   street: ["M3 20h18", "M6 20V11l6-4 6 4v9", "M10 20v-5h4v5"],
   aerial: ["M4 4h16v16H4z", "M9 8h6v8H9z", "M4 12h5M15 12h5"],
   camera: ["M4 8h3l2-3h6l2 3h3v11H4z", "M12 10a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7z"],
+  walk: ["M13.5 4.5a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0z", "M10 20.5l1.6-6.2-1.8-2.1.9-4.2 3.6 2.3 2.2.9", "M10.7 8 8 10.2v3", "M11.6 14.3l2.6 2 .9 4.2"],
+  door: ["M6 20V4h9v16", "M15 6l3 1v13", "M4 20h16", "M12.5 12.5v.5"],
 };
 
 function h(tag, attrs = {}, ...kids) {
@@ -96,7 +98,17 @@ export function createView3D({ site, onRequestClose, onUnsupported, onInterest, 
   const viewBtns = Object.fromEntries(["orbit", "street", "aerial"].map((v) => [v,
     h("button", { type: "button", class: "v3d__view", "data-view": v, "aria-pressed": String(v === "orbit") },
       svg("0 0 24 24", ICON[v], "icon"), h("span", {}))]));
-  const views = h("div", { class: "v3d__views", role: "group" }, ...Object.values(viewBtns));
+  const walkBtn = h("button", { type: "button", class: "v3d__view", "data-view": "walk", "aria-pressed": "false" },
+    svg("0 0 24 24", ICON.walk, "icon"), h("span", {}));
+  const views = h("div", { class: "v3d__views", role: "group" }, ...Object.values(viewBtns), walkBtn);
+  // first-person walk HUD: exit, hint, joystick (touch), door button, photo
+  const walkExit = h("button", { type: "button", class: "btn v3d__walk-exit" }, svg("0 0 24 24", ICON.back, "icon"), h("span", {}));
+  const walkHint = h("p", { class: "v3d__walk-hint" });
+  const knob = h("span", { class: "v3d__stick-knob" });
+  const stick = h("div", { class: "v3d__stick", "aria-hidden": "true" }, knob);
+  const walkDoor = h("button", { type: "button", class: "btn btn--primary v3d__walk-door", hidden: true }, svg("0 0 24 24", ICON.door, "icon"), h("span", {}));
+  const walkPhoto = h("button", { type: "button", class: "btn v3d__walk-photo" }, svg("0 0 24 24", ICON.camera, "icon"));
+  const walkHud = h("div", { class: "v3d__walk", hidden: true }, walkExit, walkHint, stick, walkDoor, walkPhoto);
   const disclaimer = h("p", { class: "v3d__disclaimer" });
   // facts for the chosen design on THIS lot, and the lead naming lot + design
   const statsTitle = h("h3", { class: "v3d__stats-title", id: "v3d-stats-title" });
@@ -128,7 +140,7 @@ export function createView3D({ site, onRequestClose, onUnsupported, onInterest, 
   const floorBtns = [0, 1].map((f) => h("button", { type: "button", class: "v3d__floor", "data-floor": String(f), "aria-pressed": String(f === 0) }));
   const floors = h("div", { class: "v3d__floors", role: "group", hidden: true }, ...floorBtns);
   const root = h("section", { id: "v3d", class: "v3d", hidden: true, "aria-labelledby": "v3d-title", tabindex: "-1" },
-    stage, bar, floors, dock, hint, loader, photoPane);
+    stage, bar, floors, dock, hint, loader, walkHud, photoPane);
   // Mounted beside .app (not inside it) so the whole map UI can be made inert while open.
   const app = document.querySelector(".app");
   app.after(root);
@@ -154,6 +166,11 @@ export function createView3D({ site, onRequestClose, onUnsupported, onInterest, 
     floorBtns[0].textContent = t("groundFloor");
     floorBtns[1].textContent = t("upperFloor");
     photoBtn.lastChild.textContent = t("btnPhoto");
+    walkBtn.lastChild.textContent = t("viewWalk");
+    walkExit.lastChild.textContent = t("walkExit");
+    walkHint.textContent = t(window.matchMedia("(pointer: coarse)").matches ? "walkHintTouch" : "walkHintKeys");
+    walkPhoto.setAttribute("aria-label", t("btnPhoto"));
+    walkPhoto.title = t("btnPhoto");
     photoHint.textContent = t("photoHint");
     photoStop.textContent = t("photoStop");
     photoTitle.textContent = t("photoDone");
@@ -348,6 +365,7 @@ export function createView3D({ site, onRequestClose, onUnsupported, onInterest, 
 
   function exit() {
     if (root.hidden) return;
+    if (walking) endWalkUi();
     root.hidden = true;
     root.classList.remove("show-hint", "is-lost");
     document.body.classList.remove("in-3d");
@@ -428,6 +446,7 @@ export function createView3D({ site, onRequestClose, onUnsupported, onInterest, 
     if (e.key !== "Escape") return;
     e.stopPropagation();
     if (!photoPane.hidden) endPhoto();
+    else if (walking) stopWalkMode();
     else onRequestClose();
   });
 
@@ -478,6 +497,116 @@ export function createView3D({ site, onRequestClose, onUnsupported, onInterest, 
     if (!root.hidden) photoBtn.focus({ preventScroll: true });
   }
   photoBtn.addEventListener("click", startPhoto);
+
+  // ------------------------------------------------------------------ walk-through
+  let walking = false, walkPoll = 0;
+  const keys = new Set();
+  function sendKeys() {
+    if (!scene) return;
+    const k = (a, b) => (keys.has(a) || keys.has(b) ? 1 : 0);
+    const y = k("KeyW", "ArrowUp") - k("KeyS", "ArrowDown");
+    const x = k("KeyD", "ArrowRight") - k("KeyA", "ArrowLeft");
+    scene.walkMove(x, y);
+    scene.walkRun(keys.has("ShiftLeft") || keys.has("ShiftRight"));
+  }
+  function updateDoorBtn() {
+    if (!scene || !walking) return;
+    const st = scene.walkState();
+    walkDoor.hidden = !st.door;
+    walkDoor.lastChild.textContent = t(st.open ? "doorClose" : "doorOpen");
+  }
+  async function startWalkMode() {
+    if (!scene || walking || job) return;
+    if (!(await scene.startWalk())) return;
+    walking = true;
+    cutaway = false;
+    root.classList.add("is-walk");
+    walkBtn.setAttribute("aria-pressed", "true");
+    walkHud.hidden = false;
+    syncControls();
+    walkPoll = setInterval(updateDoorBtn, 200);
+    walkExit.focus({ preventScroll: true });
+  }
+  function endWalkUi() {
+    walking = false;
+    clearInterval(walkPoll);
+    keys.clear();
+    root.classList.remove("is-walk");
+    walkBtn.setAttribute("aria-pressed", "false");
+    walkHud.hidden = true;
+    walkDoor.hidden = true;
+  }
+  function stopWalkMode() {
+    if (!walking) return;
+    endWalkUi();
+    if (scene) scene.stopWalk();
+    view = "orbit";
+    syncControls();
+    walkBtn.focus({ preventScroll: true });
+  }
+  walkBtn.addEventListener("click", startWalkMode);
+  walkExit.addEventListener("click", stopWalkMode);
+  walkDoor.addEventListener("click", () => { if (scene) { scene.walkUse(); updateDoorBtn(); setTimeout(updateDoorBtn, 700); } });
+  walkPhoto.addEventListener("click", startPhoto);
+  window.addEventListener("keydown", (e) => {
+    if (!walking || !photoPane.hidden) return;
+    if (["KeyW", "KeyA", "KeyS", "KeyD", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "ShiftLeft", "ShiftRight"].includes(e.code)) {
+      e.preventDefault(); keys.add(e.code); sendKeys();
+    } else if ((e.code === "KeyE" || e.code === "Space") && scene) {
+      e.preventDefault(); scene.walkUse(); setTimeout(updateDoorBtn, 50);
+    }
+  });
+  window.addEventListener("keyup", (e) => { if (keys.delete(e.code)) sendKeys(); });
+  window.addEventListener("blur", () => { if (keys.size) { keys.clear(); sendKeys(); } });
+  // look: drag anywhere on the view; a quick tap uses the door in front
+  let look = null;
+  stage.addEventListener("pointerdown", (e) => {
+    if (!walking) return;
+    look = { id: e.pointerId, x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY, t: performance.now() };
+    stage.setPointerCapture(e.pointerId);
+  });
+  stage.addEventListener("pointermove", (e) => {
+    if (!walking || !look || e.pointerId !== look.id) return;
+    const k = e.pointerType === "touch" ? 0.0065 : 0.0042;
+    scene.walkLook((e.clientX - look.x) * k, (e.clientY - look.y) * k);
+    look.x = e.clientX; look.y = e.clientY;
+  });
+  const endLook = (e) => {
+    if (!look || e.pointerId !== look.id) return;
+    const tap = Math.hypot(e.clientX - look.x0, e.clientY - look.y0) < 8 && performance.now() - look.t < 350;
+    look = null;
+    if (tap && walking && scene) { scene.walkUse(); setTimeout(updateDoorBtn, 50); }
+  };
+  stage.addEventListener("pointerup", endLook);
+  stage.addEventListener("pointercancel", endLook);
+  // joystick (touch): drag the knob; up walks forward
+  let stickId = null;
+  const stickMove = (e) => {
+    const r = stick.getBoundingClientRect();
+    let x = e.clientX - (r.left + r.width / 2), y = e.clientY - (r.top + r.height / 2);
+    const max = r.width / 2 - 8, d = Math.hypot(x, y);
+    if (d > max) { x *= max / d; y *= max / d; }
+    knob.style.transform = `translate(${x}px, ${y}px)`;
+    const n = Math.min(1, d / max);
+    scene.walkMove(x / max, -y / max);
+    scene.walkRun(n > 0.95);
+  };
+  stick.addEventListener("pointerdown", (e) => {
+    if (!walking || !scene) return;
+    e.stopPropagation();
+    stickId = e.pointerId;
+    stick.setPointerCapture(e.pointerId);
+    stickMove(e);
+  });
+  stick.addEventListener("pointermove", (e) => { if (e.pointerId === stickId) stickMove(e); });
+  const stickEnd = (e) => {
+    if (e.pointerId !== stickId) return;
+    stickId = null;
+    knob.style.transform = "";
+    if (scene) { scene.walkMove(0, 0); scene.walkRun(false); }
+  };
+  stick.addEventListener("pointerup", stickEnd);
+  stick.addEventListener("pointercancel", stickEnd);
   photoStop.addEventListener("click", () => { if (job) job.stop(); });
   photoBack.addEventListener("click", endPhoto);
 
