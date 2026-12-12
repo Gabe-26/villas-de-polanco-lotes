@@ -876,7 +876,7 @@ function pacifico(B, rearSpace) {
   B.box("base", x0, 0, 0, w, FL - 0.02, d);
   B.box("floor", x0 + 0.1, FL - 0.02, 0.1, w - 0.1, FL, d - 0.1);
   B.outline([[x0, 0], [w, 0], [w, d], [x0, d]], [
-    { open: [{ s: 1.4, w: 1.2, kind: "door", h: 2.6 }, { s: 4.4, w: 0.7, kind: "high" }, { s: 6.6, w: 2.8, kind: "window", y: 0.8, h: 1.6 }] },
+    { open: [{ s: 2.4, w: 1.2, kind: "door", h: 2.6 }, { s: 4.4, w: 0.7, kind: "high" }, { s: 6.6, w: 2.8, kind: "window", y: 0.8, h: 1.6 }] },
     { open: [{ s: 1.6, w: 1.2, kind: "window" }, { s: 6.0, w: 3.0, kind: "glass", y: 0.3, h: 2.2 }] },
     { open: [{ s: 0.8, w: 5.6, kind: "glass", h: 2.6 }, { s: 6.8, w: 2.2, kind: "window", y: 1.05, h: 1.1 }] },
     { open: [{ s: 1.6, w: 1.6, kind: "window", y: 1.05, h: 1.1 }, { s: 6.5, w: 0.9, kind: "door" }] },
@@ -888,7 +888,33 @@ function pacifico(B, rearSpace) {
     [[8.8, 4.0], [14.9, 4.0], [opening(2.6, 0.9)]], // front rooms | living
     [[8.0, 4.0], [8.0, 11.9], [opening(1.0, 5.0)]], // kitchen | living (open)
   ]);
-  for (let i = 0; i < 11; i++) B.box("wood", 5.15, FL, 0.6 + i * 0.25, 6.15, FL + (i + 1) * 0.29, 0.6 + (i + 1) * 0.25);
+  // U-shaped stair in the entry hall: 18 risers of ~18 cm, 26 cm treads. Flight 1 climbs
+  // toward the street (x 6.1–7.0), a landing runs along the front wall, flight 2 climbs
+  // back (x 5.2–6.1) and arrives at the upper corridor. A white spine wall between the
+  // flights; glass on the open side.
+  const rise = (ySlab + 0.3 - FL) / 18, run = 0.26, zTop = 3.65, zLand = zTop - 8 * run;
+  for (let i = 1; i <= 8; i++) { // flight 1: going −z
+    const z1 = zTop - (i - 1) * run, z0 = z1 - run, yT = FL + i * rise;
+    B.box("interior", 6.1, FL, z0, 7.0, yT - 0.04, z1);
+    B.box("furnOak", 6.1, yT - 0.04, z0 - 0.02, 7.0, yT, z1);
+    B.box("glassRail", 6.99, yT, z0, 7.01, yT + 0.9, z1);
+  }
+  { // handrail following the pitch of flight 1
+    const T = B.T, y0 = FL + rise + 0.92, y1 = FL + 8 * rise + 0.92, dz = zTop - zLand, dy = y1 - y0, L = Math.hypot(dz, dy);
+    const m = new T.Matrix4().makeTranslation(7.0, (y0 + y1) / 2, (zTop + zLand) / 2).multiply(new T.Matrix4().makeRotationX(Math.atan2(dy, dz)));
+    B.boxM("metal", m, -0.03, -0.025, -L / 2 - 0.15, 0.03, 0.025, L / 2 + 0.15);
+  }
+  const yL = FL + 9 * rise; // landing
+  B.box("interior", 5.2, FL, 0.25, 7.0, yL - 0.04, zLand);
+  B.box("furnOak", 5.2, yL - 0.04, 0.25, 7.0, yL, zLand);
+  B.box("glassRail", 6.99, yL, 0.25, 7.01, yL + 0.9, zLand);
+  for (let j = 10; j <= 17; j++) { // flight 2: going +z
+    const z0 = zLand + (j - 10) * run, z1 = z0 + run, yT = FL + j * rise;
+    B.box("interior", 5.2, FL, z0, 6.07, yT - 0.04, z1);
+    B.box("furnOak", 5.2, yT - 0.04, z0, 6.07, yT, z1 + 0.02);
+  }
+  B.box("interior", 6.07, FL, zLand, 6.13, ySlab + 0.3 + 1.0, zTop); // spine wall, also the upstairs guard
+  B.art(8.74, 2.2, FL + 1.55, "-x", 0.7, 0.55, "art1"); // on the bathroom wall facing the stair
   // living: TV wall, sofas facing it, rug; dining toward the garden glass; kitchen + island
   B.rug(8.6, 4.7, 12.9, 7.4, FL);
   B.tvWall(8.9, 4.06, 11.2, 4.5, FL, "z0"); // clear of the study door at x 11.4
@@ -911,9 +937,8 @@ function pacifico(B, rearSpace) {
   B.bathFloor(8.87, 2.46, 10.93, 3.95, FL);
   B.vanity(9.0, 3.4, 10.0, 3.95, FL, "z1");
   B.toilet(10.6, 3.0, FL, "x1");
-  B.art(7.4, 3.94, FL + 1.6, "-z", 0.8, 0.6, "art1");
   for (const [x, z] of [[7.4, 2.0], [9.9, 1.2], [9.9, 3.2], [13.0, 2.0], [11.2, 6.0], [6.6, 8.6], [12.6, 10.2]]) B.ceilingLight(x, z, ySlab);
-  B.box("trim", 5.6, 2.7, -1.2, 8.2, 2.85, 0); // entry canopy
+  B.box("trim", 6.6, 2.7, -1.2, 9.2, 2.85, 0); // entry canopy
   // carport: separate flat-roofed structure on slim posts
   B.box("concrete", 0, 0, 0, x0, 0.1, 6);
   for (const z of [0.1, 5.75]) B.box("frameDark", 0.1, 0.1, z, 0.25, 2.75, z + 0.15);
@@ -923,8 +948,8 @@ function pacifico(B, rearSpace) {
 
   // --- upper floor (layer "upper": hidden for the ground-floor plan)
   B.layer = "upper";
-  // ground-floor ceiling slab, with the stairwell left open (x 5.2–6.25, z 0.5–3.45)
-  const sx0 = 5.2, sx1 = 6.25, sz0 = 0.5, sz1 = 3.45;
+  // ground-floor ceiling slab, with the stairwell left open over both flights
+  const sx0 = 5.2, sx1 = 7.0, sz0 = 0.25, sz1 = 3.65;
   B.box("trim", x0 - 0.15, ySlab, -0.15, sx0, yUp, d + 0.6);
   B.box("trim", sx1, ySlab, -0.15, w + 0.15, yUp, d + 0.6);
   B.box("trim", sx0, ySlab, -0.15, sx1, yUp, sz0);
@@ -932,10 +957,11 @@ function pacifico(B, rearSpace) {
   B.box("roofFlat", x0 + 0.1, yUp, dUp, w - 0.1, yUp + 0.02, d + 0.5); // roof terrace
   B.box("floor", sx1, yUp, 0.1, w - 0.1, yUp + 0.02, dUp - 0.1);
   B.box("floor", x0 + 0.1, yUp, sz1, sx1, yUp + 0.02, dUp - 0.1);
-  // railing along the open side of the stairwell
-  B.box("metal", sx1 - 0.03, yUp + 0.02, sz0, sx1 + 0.03, yUp + 0.95, sz0 + 0.04);
-  B.box("metal", sx1 - 0.03, yUp + 0.92, sz0, sx1 + 0.03, yUp + 0.97, sz1);
-  B.box("glassRail", sx1 - 0.01, yUp + 0.02, sz0, sx1 + 0.01, yUp + 0.92, sz1);
+  // glass balustrade round the stairwell: along the gallery (x 7.0) and over flight 1's top
+  B.box("glassRail", sx1 - 0.01, yUp + 0.02, sz0, sx1 + 0.01, yUp + 0.95, sz1);
+  B.box("metal", sx1 - 0.03, yUp + 0.95, sz0, sx1 + 0.03, yUp + 1.0, sz1);
+  B.box("glassRail", 6.13, yUp + 0.02, sz1 - 0.01, sx1, yUp + 0.95, sz1 + 0.01);
+  B.box("metal", 6.13, yUp + 0.95, sz1 - 0.03, sx1, yUp + 1.0, sz1 + 0.03);
   B.outline([[x0, 0], [w, 0], [w, dUp], [x0, dUp]], [
     { open: [{ s: 3.0, w: 3.0, kind: "glass", y: 0.4, h: 2.0 }, { s: 6.7, w: 2.8, kind: "glass", y: 0.4, h: 2.0 }] },
     { open: [{ s: 1.4, w: 1.2, kind: "window" }, { s: 6.4, w: 0.8, kind: "high", y: 1.5, h: 0.6 }] },
@@ -974,8 +1000,8 @@ function pacifico(B, rearSpace) {
   B.vanity(13.0, 8.35, 14.85, 8.85, yF, "z1");
   B.toilet(14.5, 6.0, yF, "x1");
   B.shower(12.68, 7.0, 13.9, 8.2, yF, "z0");
-  B.plant(6.9, 0.5, yF, 0.9);
-  for (const [x, z] of [[7.0, 1.2], [9.6, 2.0], [13.3, 2.0], [10.0, 4.6], [6.3, 7.2], [10.1, 7.0], [13.7, 6.6]]) B.ceilingLight(x, z, yTop);
+  B.plant(5.55, 4.65, yF, 0.9);
+  for (const [x, z] of [[7.3, 2.0], [9.6, 2.0], [13.3, 2.0], [10.0, 4.6], [6.3, 7.2], [10.1, 7.0], [13.7, 6.6]]) B.ceilingLight(x, z, yTop);
   // street facade: timber louvres before bedroom 2, cladding over the stair hall
   B.box("wood", x0, yUp, -0.06, 7.6, yTop, 0);
   B.box("wood", 7.8, yUp + 0.25, -0.42, 11.2, yUp + 0.33, -0.08);
@@ -1022,7 +1048,7 @@ function pacifico(B, rearSpace) {
     B.box("water", px0 + e, 0.05, pz0 + e, px1 - e, 0.22, pz1 - e);
     rooms.push({ name_key: "room_pool", at: [(px0 + px1) / 2, (pz0 + pz1) / 2] });
   }
-  return { rooms, floorY: [FL + 0.15, yUp + 0.17], door: [6.5, 0], pads: [], drive: { x0: 0.3, x1: 4.7, z1: 0 } };
+  return { rooms, floorY: [FL + 0.15, yUp + 0.17], door: [8.0, 0], pads: [], drive: { x0: 0.3, x1: 4.7, z1: 0 } };
 }
 
 /** Depth behind the footprint (m) that Pacífico needs for its deck + pool. */
