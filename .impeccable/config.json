@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "dark-glow",
+        "value": "*",
+        "files": [
+          "viewer/index.html"
+        ],
+        "createdAt": "2026-12-12T00:43:52.651Z",
+        "reason": "Claude's judgement: the only zero-offset colored shadow is the sun-slider thumb halo (view3d.css:164,171), a literal sun glow on the time-of-day control"
+      }
+    ]
+  }
+}
