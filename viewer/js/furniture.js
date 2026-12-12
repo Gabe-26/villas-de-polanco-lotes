@@ -320,6 +320,18 @@ export const furniture = {
     this.plant(...f.at(W - 0.2, 0.22), y + 0.5, 0.5);
   },
 
+  /** Flat TV mounted on a wall: centre (x, z) on the wall face, facing `out` ("+x"…"-z"), screen width w. */
+  tvMount(x, z, y, out, w = 1.1) {
+    const n = { "+x": [1, 0], "-x": [-1, 0], "+z": [0, 1], "-z": [0, -1] }[out];
+    const ax = n[1] !== 0, hw = w / 2, h = w * 0.5625, yc = y + 1.3;
+    const box = (m, a0, a1, y0, y1, n0, n1) => (ax
+      ? this.box(m, x + a0, y0, Math.min(z + n[1] * n0, z + n[1] * n1), x + a1, y1, Math.max(z + n[1] * n0, z + n[1] * n1))
+      : this.box(m, Math.min(x + n[0] * n0, x + n[0] * n1), y0, z + a0, Math.max(x + n[0] * n0, x + n[0] * n1), y1, z + a1));
+    box("frameDark", -hw * 0.35, hw * 0.35, yc - h * 0.3, yc + h * 0.3, 0, 0.03); // wall bracket
+    box("frameDark", -hw, hw, yc - h / 2, yc + h / 2, 0.03, 0.06); // body and bezel
+    box("tv", -hw + 0.012, hw - 0.012, yc - h / 2 + 0.012, yc + h / 2 - 0.012, 0.06, 0.063); // screen
+  },
+
   /** Framed print on a wall: centre (x, z) on the wall face, facing `out` ("+x"…"-z"). */
   art(x, z, y, out, w = 0.9, h = 0.65, mat = "art1") {
     const n = { "+x": [1, 0], "-x": [-1, 0], "+z": [0, 1], "-z": [0, -1] }[out];

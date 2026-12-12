@@ -978,6 +978,7 @@ function pacifico(B, rearSpace) {
   B.nightstand(11.3, 0.58, FL);
   B.nightstand(11.3, 2.82, FL);
   B.wardrobe(14.2, 2.9, 14.8, 3.88, FL, "x1");
+  B.tvMount(14.8, 0.85, FL, "-x", 1.0); // facing the bed, between the front corner and the window
   // full bath and half bath
   B.bathFloor(8.87, 0.15, 10.93, 2.35, FL);
   B.vanity(9.0, 0.15, 10.8, 0.7, FL, "z0");
@@ -1031,19 +1032,22 @@ function pacifico(B, rearSpace) {
   B.bed(9.2, 1.2, 11.24, 2.8, yF, "x1");
   B.nightstand(11.0, 0.88, yF);
   B.nightstand(11.0, 3.12, yF);
-  B.wardrobe(7.66, 0.6, 8.26, 2.6, yF, "x0");
+  B.wardrobe(7.66, 3.34, 8.48, 3.94, yF, "z1"); // on the corridor wall left of the door, clear of the way in and the door leaf
+  B.tvMount(7.66, 1.95, yF, "+x", 1.1); // facing the bed
   B.rug(11.7, 0.9, 13.8, 3.1, yF, "rugBlue");
   B.bed(11.36, 1.2, 13.4, 2.8, yF, "x0");
   B.nightstand(11.6, 0.88, yF);
   B.nightstand(11.6, 3.12, yF);
   B.wardrobe(14.2, 2.72, 14.8, 3.88, yF, "x1");
+  B.tvMount(14.8, 0.75, yF, "-x", 1.0); // facing the bed, between the front corner and the window
   // main bedroom: headboard on the bathroom partition, facing the terrace glass
-  B.rug(8.3, 5.9, 10.5, 8.3, yF);
-  B.bed(7.66, 6.3, 9.7, 7.9, yF, "x0");
-  B.nightstand(7.9, 5.98, yF);
-  B.nightstand(7.9, 8.22, yF);
-  B.wardrobe(9.6, 5.26, 11.9, 5.86, yF, "z0");
-  B.art(7.66, 7.1, yF + 1.55, "+x", 1.1, 0.75, "art2"); // above the bed
+  B.rug(8.3, 6.1, 10.5, 8.5, yF);
+  B.bed(7.66, 6.5, 9.7, 8.1, yF, "x0");
+  B.nightstand(7.9, 6.18, yF);
+  B.nightstand(7.9, 8.42, yF);
+  B.wardrobe(10.25, 5.26, 11.9, 5.86, yF, "z0"); // past the foot of the bed, leaving the way in open
+  B.tvMount(12.54, 7.3, yF, "-x", 1.2); // facing the bed, below the bathroom door
+  B.art(7.66, 7.3, yF + 1.55, "+x", 1.1, 0.75, "art2"); // above the bed
   B.bathFloor(5.25, 5.27, 7.53, 8.85, yF);
   B.vanity(5.2, 8.35, 7.4, 8.85, yF, "z1");
   B.toilet(5.55, 6.3, yF, "x0");
