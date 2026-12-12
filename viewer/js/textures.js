@@ -236,6 +236,12 @@ export function makeTextures(THREE, { anisotropy = 4 } = {}) {
     asphalt: make(asphalt(), 5),
     sidewalk: make(concrete(), 1.5),
     bath: make(floorTile(), 1.2),
+    // lite tier stand-ins for the furniture photos
+    upholstery: make(plaster(), 0.8),
+    linenTex: make(plaster(), 1.2),
+    rugTex: make(plaster(), 0.6),
+    oak: make(wood(), 1.0),
+    walnut: make(wood(), 1.0),
     water: make(water(), 2.2),
   };
   tex.dispose = () => {

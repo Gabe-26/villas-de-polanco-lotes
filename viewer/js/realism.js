@@ -19,6 +19,12 @@ export const PBR = {
   paving: ["porch", 1.6, [1.1, 1.05, 1]],
   floor: ["woodfloor", 2.6, [1.08, 1.0, 0.94]],
   bath: ["bathtile", 1.4, [1, 1, 1]],
+  // furniture: fabrics keep only their weave (normal + roughness), woods their grain
+  upholstery: ["upholstery", 0.45, [1, 1, 1], true, 1.0],
+  linenTex: ["linen", 0.6, [1, 1, 1], true, 0.8],
+  rugTex: ["rugknit", 0.35, [1, 1, 1], true, 1.2],
+  oak: ["oak", 1.4, [1.05, 1, 0.95]],
+  walnut: ["walnut", 1.4, [0.72, 0.58, 0.48]],
   asphalt: ["asphalt", 4.5, [0.95, 0.95, 0.95]],
   lawn: ["lawn", 2.4, [0.82, 1.12, 0.62]],
   field: ["lawn", 5.5, [0.84, 1.1, 0.62]],
@@ -95,13 +101,13 @@ export async function loadRealism(renderer, onProgress = () => {}) {
     tick();
     return t;
   };
-  const texJobs = Object.entries(PBR).map(async ([key, [file, m, gain, plain]]) => {
+  const texJobs = Object.entries(PBR).map(async ([key, [file, m, gain, plain, nScale]]) => {
     const [map, normal, arm] = await Promise.all([
       load(`${BASE}tex/${file}_diff.jpg`, true, m),
       load(`${BASE}tex/${file}_nor.jpg`, false, m),
       load(`${BASE}tex/${file}_arm.jpg`, false, m),
     ]);
-    return [key, { map, normal, arm, gain, plain: !!plain }];
+    return [key, { map, normal, arm, gain, plain: !!plain, nScale }];
   });
   const bgJob = (async () => {
     const t = await tl.loadAsync(`${BASE}sky_4k.jpg`);

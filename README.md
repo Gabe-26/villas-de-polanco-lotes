@@ -69,4 +69,4 @@ terracotta_floor_tiles, floor_tiles_06, concrete_pavement, asphalt_02, leafy_gra
 concrete_floor_01 and qwantani_afternoon_puresky. The "Foto realista" photo mode uses
 [three-gpu-pathtracer](https://github.com/gkjohnson/three-gpu-pathtracer) (MIT).
 Add `?lite` to the URL to force the lighter look, `?hq` to force the realistic one.
-Interior textures (wood_floor, long_white_tiles) are also from Poly Haven (CC0).
+Interior textures (wood_floor, long_white_tiles, poly_wool_herringbone, rough_linen, knitted_fleece, oak_veneer_01, natural_walnut_veneer) are also from Poly Haven (CC0).

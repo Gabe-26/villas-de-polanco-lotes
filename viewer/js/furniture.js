@@ -14,14 +14,17 @@ function frame(x0, z0, x1, z1, back) {
 }
 
 export const FURNITURE_MATS = {
-  sofaFabric: { color: 0xa3aba4, roughness: 0.96 },
-  cushion: { color: 0xe4d6bb, roughness: 0.95 },
-  cushionBlue: { color: 0x3e6c86, roughness: 0.95 },
-  cushionClay: { color: 0xc06a44, roughness: 0.95 },
-  duvet: { color: 0xf6f3ec, roughness: 0.92 },
-  headboard: { color: 0xcdbfa6, roughness: 0.95 },
-  rug: { color: 0xd3c2a2, roughness: 1 },
-  rugBlue: { color: 0x7c94a0, roughness: 1 },
+  // fabrics take only the weave relief of their photos (colour comes from here)
+  sofaFabric: { color: 0xa3aba4, map: "upholstery", roughness: 1 },
+  cushion: { color: 0xe4d6bb, map: "upholstery", roughness: 1 },
+  cushionBlue: { color: 0x3e6c86, map: "upholstery", roughness: 1 },
+  cushionClay: { color: 0xc06a44, map: "upholstery", roughness: 1 },
+  duvet: { color: 0xf6f3ec, map: "linenTex", roughness: 1 },
+  headboard: { color: 0xcdbfa6, map: "upholstery", roughness: 1 },
+  rug: { color: 0xd3c2a2, map: "rugTex", roughness: 1 },
+  rugBlue: { color: 0x7c94a0, map: "rugTex", roughness: 1 },
+  furnOak: { color: 0xffffff, map: "oak", roughness: 0.6 },
+  furnWalnut: { color: 0xffffff, map: "walnut", roughness: 0.55 },
   ceramic: { color: 0xf8f8f6, roughness: 0.12 },
   chrome: { color: 0xe2e5e8, roughness: 0.12, metalness: 1 },
   mirror: { color: 0xe8eef0, roughness: 0.02, metalness: 1, envMapIntensity: 1.6 },
@@ -37,10 +40,17 @@ export const FURNITURE_MATS = {
   soil: { color: 0x3b2c22, roughness: 1 },
   plantGreen: { color: 0x4d7a3b, roughness: 0.8 },
   bathTile: { color: 0xffffff, map: "bath", roughness: 0.35 },
-  curtain: { color: 0xefe7d8, roughness: 1 },
+  curtain: { color: 0xefe7d8, map: "linenTex", roughness: 1 },
 };
 
 export const furniture = {
+  /** Build with rounded edges (radius r) inside fn: cushions, mattresses, duvets. */
+  soft(r, fn, seg = 3) {
+    const pr = this.round, ps = this.roundSeg;
+    this.round = r; this.roundSeg = seg;
+    try { fn(); } finally { this.round = pr; this.roundSeg = ps; }
+  },
+
   /** Box in a piece's local frame (u along the back, v away from it). */
   fbox(f, mat, u0, y0, v0, u1, y1, v1, y) {
     const [ax, az] = f.at(u0, v0), [bx, bz] = f.at(u1, v1);
@@ -55,24 +65,26 @@ export const furniture = {
   bed(x0, z0, x1, z1, y, head) {
     const f = frame(x0, z0, x1, z1, head), { W, D } = f;
     const b = (m, ...a) => this.fbox(f, m, ...a, y);
-    b("woodDark", 0.05, 0, 0.1, W - 0.05, 0.28, D - 0.02); // frame
-    b("woodDark", 0, 0, 0, W, 1.05, 0.08); // headboard back
-    b("headboard", 0.06, 0.32, 0.08, W - 0.06, 0.98, 0.14); // upholstered panel
-    b("linen", 0.08, 0.28, 0.12, W - 0.08, 0.5, D - 0.06); // mattress
-    b("duvet", 0.04, 0.42, 0.62, W - 0.04, 0.56, D - 0.02); // duvet, hanging a little over the sides
-    b("duvet", 0.02, 0.2, D - 0.04, W - 0.02, 0.56, D); // duvet drop at the foot
-    b("fabric", 0.03, 0.555, D - 0.62, W - 0.03, 0.6, D - 0.08); // throw across the foot
+    b("furnWalnut", 0.05, 0, 0.1, W - 0.05, 0.28, D - 0.02); // frame
+    b("furnWalnut", 0, 0, 0, W, 1.05, 0.08); // headboard back
+    this.soft(0.045, () => b("headboard", 0.06, 0.3, 0.06, W - 0.06, 1.0, 0.16)); // upholstered panel
+    this.soft(0.07, () => b("linen", 0.07, 0.27, 0.12, W - 0.07, 0.5, D - 0.05)); // mattress
+    // duvet: one soft layer over the mattress, falling a little past its sides and foot
+    this.soft(0.09, () => b("duvet", 0.02, 0.36, 0.58, W - 0.02, 0.58, D + 0.02));
+    this.soft(0.03, () => b("fabric", 0.0, 0.53, D - 0.66, W, 0.6, D - 0.12)); // throw across the foot
     const pw = (W - 0.36) / 2;
-    for (const u of [0.14, 0.22 + pw]) {
-      b("linen", u, 0.5, 0.18, u + pw, 0.66, 0.56);
-      b("cushionBlue", u + 0.1, 0.56, 0.5, u + pw - 0.1, 0.72, 0.62);
-    }
+    this.soft(0.075, () => {
+      for (const u of [0.14, 0.22 + pw]) {
+        b("linen", u, 0.47, 0.17, u + pw, 0.68, 0.6);
+        b("cushionBlue", u + 0.1, 0.52, 0.5, u + pw - 0.1, 0.76, 0.66);
+      }
+    });
   },
 
   /** Nightstand with a lamp (and its light), centred on (x, z). */
   nightstand(x, z, y) {
-    this.box("wood", x - 0.24, y, z - 0.2, x + 0.24, y + 0.52, z + 0.2);
-    this.box("woodDark", x - 0.2, y + 0.3, z - 0.205, x + 0.2, y + 0.31, z + 0.205);
+    this.box("furnOak", x - 0.24, y, z - 0.2, x + 0.24, y + 0.52, z + 0.2);
+    this.box("furnWalnut", x - 0.2, y + 0.3, z - 0.205, x + 0.2, y + 0.31, z + 0.205);
     this.cyl("ceramic", x, z, 0.07, y + 0.52, y + 0.8, 10);
     this.cyl("shade", x, z, 0.16, y + 0.8, y + 1.02, 14);
     this.light(x, y + 0.95, z, "lamp");
@@ -81,29 +93,35 @@ export const furniture = {
   sofa(x0, z0, x1, z1, y, backSide) {
     const f = frame(x0, z0, x1, z1, backSide), { W, D } = f;
     const b = (m, ...a) => this.fbox(f, m, ...a, y);
-    for (const [u, v] of [[0.06, 0.06], [W - 0.1, 0.06], [0.06, D - 0.1], [W - 0.1, D - 0.1]]) b("woodDark", u, 0, v, u + 0.04, 0.1, v + 0.04);
-    b("sofaFabric", 0, 0.1, 0, W, 0.4, D); // base
-    b("sofaFabric", 0, 0.4, 0, W, 0.86, 0.22); // back
-    b("sofaFabric", 0, 0.4, 0, 0.18, 0.66, D); // arms
-    b("sofaFabric", W - 0.18, 0.4, 0, W, 0.66, D);
-    const n = W > 2.2 ? 3 : 2, cw = (W - 0.36) / n;
-    for (let i = 0; i < n; i++) {
-      const u = 0.18 + i * cw;
-      b("cushion", u + 0.01, 0.4, 0.22, u + cw - 0.01, 0.53, D - 0.02); // seat cushion
-      b("cushion", u + 0.02, 0.53, 0.2, u + cw - 0.02, 0.84, 0.36); // back cushion
-    }
-    b("cushionClay", 0.22, 0.53, 0.34, 0.62, 0.86, 0.48); // throw pillows
-    b("cushionBlue", W - 0.62, 0.53, 0.34, W - 0.22, 0.86, 0.48);
+    for (const [u, v] of [[0.06, 0.06], [W - 0.1, 0.06], [0.06, D - 0.1], [W - 0.1, D - 0.1]]) b("furnWalnut", u, 0, v, u + 0.04, 0.1, v + 0.04);
+    this.soft(0.05, () => b("sofaFabric", 0, 0.1, 0, W, 0.42, D)); // base
+    this.soft(0.08, () => {
+      b("sofaFabric", 0, 0.36, 0, W, 0.86, 0.22); // back
+      b("sofaFabric", 0, 0.36, 0, 0.19, 0.68, D); // arms
+      b("sofaFabric", W - 0.19, 0.36, 0, W, 0.68, D);
+    });
+    const n = W > 2.2 ? 3 : 2, cw = (W - 0.38) / n;
+    this.soft(0.065, () => {
+      for (let i = 0; i < n; i++) {
+        const u = 0.19 + i * cw;
+        b("cushion", u + 0.005, 0.38, 0.2, u + cw - 0.005, 0.56, D - 0.01); // seat cushion
+        b("cushion", u + 0.015, 0.52, 0.17, u + cw - 0.015, 0.88, 0.38); // back cushion
+      }
+    });
+    this.soft(0.075, () => {
+      b("cushionClay", 0.24, 0.54, 0.34, 0.64, 0.9, 0.5); // throw pillows
+      b("cushionBlue", W - 0.64, 0.54, 0.34, W - 0.24, 0.9, 0.5);
+    });
   },
 
   table(x0, z0, x1, z1, y, h = 0.75) {
-    this.box("wood", x0, y + h - 0.04, z0, x1, y + h, z1);
+    this.box("furnOak", x0, y + h - 0.04, z0, x1, y + h, z1);
     const l = h < 0.5 ? 0.05 : 0.06;
     for (const [x, z] of [[x0 + 0.06, z0 + 0.06], [x1 - 0.06 - l, z0 + 0.06], [x0 + 0.06, z1 - 0.06 - l], [x1 - 0.06 - l, z1 - 0.06 - l]]) {
-      this.box("woodDark", x, y, z, x + l, y + h - 0.04, z + l);
+      this.box("furnWalnut", x, y, z, x + l, y + h - 0.04, z + l);
     }
     if (h < 0.5) { // coffee table: a shelf, a book stack and a bowl
-      this.box("woodDark", x0 + 0.06, y + 0.12, z0 + 0.06, x1 - 0.06, y + 0.14, z1 - 0.06);
+      this.box("furnWalnut", x0 + 0.06, y + 0.12, z0 + 0.06, x1 - 0.06, y + 0.14, z1 - 0.06);
       const cx = (x0 + x1) / 2, cz = (z0 + z1) / 2;
       this.box("art2", cx - 0.25, y + h, cz - 0.12, cx + 0.05, y + h + 0.04, cz + 0.1);
       this.box("art3", cx - 0.23, y + h + 0.04, cz - 0.1, cx + 0.02, y + h + 0.07, cz + 0.08);
@@ -113,11 +131,11 @@ export const furniture = {
 
   chair(x, z, y, facing) {
     // facing: direction the sitter looks ("+x", "-x", "+z", "-z")
-    this.box("wood", x - 0.22, y + 0.44, z - 0.22, x + 0.22, y + 0.48, z + 0.22);
-    for (const [dx, dz] of [[-0.19, -0.19], [0.16, -0.19], [-0.19, 0.16], [0.16, 0.16]]) this.box("woodDark", x + dx, y, z + dz, x + dx + 0.03, y + 0.44, z + dz + 0.03);
-    this.box("cushion", x - 0.2, y + 0.48, z - 0.2, x + 0.2, y + 0.52, z + 0.2);
+    this.box("furnOak", x - 0.22, y + 0.44, z - 0.22, x + 0.22, y + 0.48, z + 0.22);
+    for (const [dx, dz] of [[-0.19, -0.19], [0.16, -0.19], [-0.19, 0.16], [0.16, 0.16]]) this.box("furnWalnut", x + dx, y, z + dz, x + dx + 0.03, y + 0.44, z + dz + 0.03);
+    this.soft(0.02, () => this.box("cushion", x - 0.2, y + 0.47, z - 0.2, x + 0.2, y + 0.53, z + 0.2), 2);
     const back = { "+x": [-0.22, -0.2, -0.19, 0.2], "-x": [0.19, -0.2, 0.22, 0.2], "+z": [-0.2, -0.22, 0.2, -0.19], "-z": [-0.2, 0.19, 0.2, 0.22] }[facing];
-    this.box("wood", x + back[0], y + 0.48, z + back[1], x + back[2], y + 0.92, z + back[3]);
+    this.box("furnOak", x + back[0], y + 0.48, z + back[1], x + back[2], y + 0.92, z + back[3]);
   },
 
   /** Dining table with chairs along its long sides and a pendant light above. */
@@ -185,7 +203,7 @@ export const furniture = {
   vanity(x0, z0, x1, z1, y, back) {
     const f = frame(x0, z0, x1, z1, back), { W, D } = f;
     const b = (m, ...a) => this.fbox(f, m, ...a, y);
-    b("wood", 0, 0.25, 0, W, 0.82, D);
+    b("furnOak", 0, 0.25, 0, W, 0.82, D);
     b("ceramic", 0.02, 0.82, 0.02, W - 0.02, 0.88, D);
     b("ceramic", W / 2 - 0.25, 0.88, 0.12, W / 2 + 0.25, 0.95, D - 0.06);
     b("chrome", W / 2 - 0.02, 0.88, 0.04, W / 2 + 0.02, 1.1, 0.08);
@@ -224,7 +242,7 @@ export const furniture = {
   tvWall(x0, z0, x1, z1, y, back) {
     const f = frame(x0, z0, x1, z1, back), { W } = f;
     const b = (m, ...a) => this.fbox(f, m, ...a, y);
-    b("woodDark", 0, 0.08, 0, W, 0.5, 0.42);
+    b("furnWalnut", 0, 0.08, 0, W, 0.5, 0.42);
     b("frameDark", 0.05, 0, 0.05, W - 0.05, 0.08, 0.37);
     const tw = Math.min(1.45, W - 0.3);
     b("tv", W / 2 - tw / 2, 0.95, 0.0, W / 2 + tw / 2, 0.95 + tw * 0.56, 0.05);
@@ -238,7 +256,7 @@ export const furniture = {
     const box = (m, a0, a1, y0, y1, n0, n1) => (ax
       ? this.box(m, x + a0, y0, z + n[1] * n0 - (n[1] < 0 ? n1 - n0 : 0), x + a1, y1, z + n[1] * n0 + (n[1] > 0 ? n1 - n0 : 0))
       : this.box(m, x + n[0] * n0 - (n[0] < 0 ? n1 - n0 : 0), y0, z + a0, x + n[0] * n0 + (n[0] > 0 ? n1 - n0 : 0), y1, z + a1));
-    box("woodDark", -hw, hw, y - h / 2, y + h / 2, 0, d);
+    box("furnWalnut", -hw, hw, y - h / 2, y + h / 2, 0, d);
     box("artPaper", -hw + 0.05, hw - 0.05, y - h / 2 + 0.05, y + h / 2 - 0.05, d, d + 0.004);
     box(mat, -hw + 0.14, hw - 0.14, y - h / 2 + 0.14, y + h / 2 - 0.14, d + 0.004, d + 0.008);
   },

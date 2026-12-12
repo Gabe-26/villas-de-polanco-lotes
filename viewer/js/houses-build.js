@@ -41,8 +41,8 @@ const MAT_DEFS = {
   poolEdge: { color: 0xf1ebdf, map: "concrete", roughness: 0.85 },
   metal: { color: 0x2a3135, roughness: 0.4, metalness: 0.6 },
   doorInner: { color: 0xf3efe7, roughness: 0.55 },
-  fabric: { color: 0xbfb19b, roughness: 0.95 },
-  linen: { color: 0xf4f0e8, roughness: 0.95 },
+  fabric: { color: 0xbfb19b, map: "upholstery", roughness: 1 },
+  linen: { color: 0xf4f0e8, map: "linenTex", roughness: 1 },
   cabinet: { color: 0xe9e2d5, roughness: 0.7 },
   counter: { color: 0x4b4741, roughness: 0.4 },
   carBody: { color: 0x3d6f80, roughness: 0.28, metalness: 0.5 },
@@ -70,7 +70,7 @@ export function materialKit(THREE, tex, extraDefs = {}) {
       if (pbr) {
         // painted surfaces (plain: true) keep only the relief of the photo, not its stains
         Object.assign(opts, { normalMap: pbr.normal, roughnessMap: pbr.arm, aoMap: pbr.arm, aoMapIntensity: 0.7 });
-        if (pbr.plain) opts.normalScale = new THREE.Vector2(0.45, 0.45);
+        if (pbr.plain) opts.normalScale = new THREE.Vector2(pbr.nScale || 0.45, pbr.nScale || 0.45);
         else opts.map = pbr.map;
         if (pbr.gain) opts.color.multiply(new THREE.Color(...pbr.gain));
       }
@@ -111,6 +111,39 @@ export function boxGeo(THREE, w, h, d) {
     const s = S[i >> 2];
     uv.setXY(i, uv.getX(i) * s[0], uv.getY(i) * s[1]);
   }
+  return g;
+}
+
+/**
+ * Box with rounded edges (radius r, `seg` steps per rounded edge), centred on the origin.
+ * Vertices are packed toward the edges, then pushed onto the rounding; normals follow the
+ * curve, so soft furnishings catch light like the real thing. UVs are in metres.
+ */
+export function roundedBoxGeo(THREE, w, h, d, r, seg = 3) {
+  const N = 2 * seg + 1;
+  const g = new THREE.BoxGeometry(w, h, d, N, N, N);
+  const half = [w / 2, h / 2, d / 2], inner = half.map((x) => Math.max(1e-5, x - r));
+  const pos = g.attributes.position, nor = g.attributes.normal, uv = g.attributes.uv;
+  // grid index 0…N → coordinate: `seg` steps across each rim, one step across the flat middle
+  const remap = (x, hx, ix) => {
+    const i = Math.round(((x + hx) / (2 * hx)) * N);
+    return i <= seg ? -hx + (i / seg) * (hx - ix) : ix + ((i - (N - seg)) / seg) * (hx - ix);
+  };
+  const v = new THREE.Vector3(), c = new THREE.Vector3(), n = new THREE.Vector3();
+  for (let k = 0; k < pos.count; k++) {
+    v.set(remap(pos.getX(k), half[0], inner[0]), remap(pos.getY(k), half[1], inner[1]), remap(pos.getZ(k), half[2], inner[2]));
+    c.set(Math.max(-inner[0], Math.min(inner[0], v.x)), Math.max(-inner[1], Math.min(inner[1], v.y)), Math.max(-inner[2], Math.min(inner[2], v.z)));
+    n.subVectors(v, c);
+    if (n.lengthSq() > 1e-12) {
+      n.normalize();
+      v.copy(c).addScaledVector(n, r);
+      nor.setXYZ(k, n.x, n.y, n.z);
+    }
+    pos.setXYZ(k, v.x, v.y, v.z);
+  }
+  // metre UVs per face (BoxGeometry order: ±x, ±y, ±z; (N+1)² vertices each)
+  const S = [[d, h], [d, h], [w, d], [w, d], [w, h], [w, h]], per = (N + 1) * (N + 1);
+  for (let k = 0; k < uv.count; k++) { const s = S[Math.floor(k / per)]; uv.setXY(k, uv.getX(k) * s[0], uv.getY(k) * s[1]); }
   return g;
 }
 
@@ -222,6 +255,7 @@ export class Builder {
     this.solids = { walls: [], windows: [], doorways: [], pieces: [] };
     this._piece = null; // furniture piece being built
     this._wall = 0; // > 0 while building walls
+    this.bevel = 0.008; // small rounding on furniture edges (catches light)
   }
 
   add(geo, mat, layer = this.layer) {
@@ -235,7 +269,12 @@ export class Builder {
   box(mat, x0, y0, z0, x1, y1, z1, layer) {
     const w = Math.abs(x1 - x0), h = Math.abs(y1 - y0), d = Math.abs(z1 - z0);
     if (w < 1e-4 || h < 1e-4 || d < 1e-4) return null;
-    const g = boxGeo(this.T, w, h, d);
+    // furniture: soft rounding (this.round) or a small bevel on anything big enough to show it
+    const r = this.round || (this._piece && this.bevel ? this.bevel : 0);
+    const minDim = Math.min(w, h, d);
+    const g = r && minDim > 0.02 && (this.round || minDim > 0.035)
+      ? roundedBoxGeo(this.T, w, h, d, Math.min(r, minDim / 2 - 1e-4), this.round ? this.roundSeg || 3 : 1)
+      : boxGeo(this.T, w, h, d);
     g.translate((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2);
     if (this._piece) this._piece.boxes.push({ mat, min: [Math.min(x0, x1), Math.min(y0, y1), Math.min(z0, z1)], max: [Math.max(x0, x1), Math.max(y0, y1), Math.max(z0, z1)] });
     return this.add(g, mat, layer);
