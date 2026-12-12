@@ -81,19 +81,74 @@ export const furniture = {
     });
   },
 
-  /** Built-in wardrobe (closet): full-height doors with slim handles, plinth and cornice. */
+  /**
+   * Built-in closet, framed into the walls like a real reach-in closet: the rectangle's back
+   * and ends are first stretched to the walls within 25 cm, then a front wall (the back
+   * wall's own plaster, floor to ceiling) closes it off, with side returns at any end that
+   * no wall closes. The doors sit in an opening in that wall, a little behind its face,
+   * under a header, with a painted casing round them; a shelf and a rail hang inside.
+   * The name stays `wardrobe` so the plans need no change.
+   */
   wardrobe(x0, z0, x1, z1, y, back) {
-    const f = frame(x0, z0, x1, z1, back), { W, D } = f;
+    const R = { x0, z0, x1, z1 };
+    const SNAP = 0.25;
+    // full-height wall boxes (plaster, not window/door frames) recorded so far on this floor
+    const walls = this.solids.walls.filter((w) => /^plaster|^interior$/.test(w.mat) && w.min[1] <= y + 0.05 && w.max[1] >= y + 2.3);
+    const overlap = (a0, a1, b0, b1) => Math.min(a1, b1) - Math.max(a0, b0) > 0.05;
+    // stretch one side of the rectangle to the nearest wall face within SNAP of it
+    const snap = (side) => {
+      const ax = side[0] === "x" ? 0 : 2, lo = side[1] === "0";
+      const across = ax === 0 ? [R.z0, R.z1, 2] : [R.x0, R.x1, 0];
+      let best = null;
+      for (const w of walls) {
+        if (!overlap(across[0], across[1], w.min[across[2]], w.max[across[2]])) continue;
+        const face = lo ? w.max[ax] : w.min[ax], v = R[side];
+        const d = lo ? v - face : face - v;
+        if (d >= -0.03 && d <= SNAP && (!best || d < best.d)) best = { d, face, w };
+      }
+      if (best) R[side] = best.face;
+      return best && best.w;
+    };
+    const ends = back[0] === "z" ? ["x0", "x1"] : ["z0", "z1"];
+    const backWall = snap(back);
+    const endWall = Object.fromEntries(ends.map((e) => [e, snap(e)]));
+    const mat = backWall ? backWall.mat : "interior";
+    const top = backWall ? backWall.max[1] : y + 2.6; // the wall top: up into the ceiling
+    const f = frame(R.x0, R.z0, R.x1, R.z1, back), { W, D } = f;
+    const T = top - y;
+    // which local end (u = 0 / u = W) lands on which side of the rectangle
+    const u0Side = { z0: "x0", z1: "x0", x0: "z0", x1: "z1" }[back];
+    const closed0 = !!endWall[u0Side], closedW = !!endWall[ends.find((e) => e !== u0Side)];
     const b = (m, ...a) => this.fbox(f, m, ...a, y);
-    b("frameDark", 0.02, 0, 0.03, W - 0.02, 0.08, D - 0.02); // plinth
-    b("cabinet", 0, 0.08, 0, W, 2.32, D);
-    b("cabinet", -0.01, 2.32, -0.01, W + 0.01, 2.38, D + 0.02); // cornice
-    const n = Math.max(2, Math.round(W / 0.5)), dw = W / n;
-    for (let i = 1; i < n; i++) b("frameDark", i * dw - 0.004, 0.1, D, i * dw + 0.004, 2.3, D + 0.004); // door gaps
-    for (let i = 0; i < n; i += 2) { // handles meet at each pair's centre line
-      const u = Math.min(W - 0.06, (i + 1) * dw);
-      b("chrome", u - 0.045, 0.95, D, u - 0.03, 1.4, D + 0.03);
-      if (i + 1 < n) b("chrome", u + 0.03, 0.95, D, u + 0.045, 1.4, D + 0.03);
+    const tf = 0.1, ts = 0.1, HD = Math.min(2.1, T - 0.25); // front wall, returns, door head
+    const m0 = closed0 ? 0.06 : ts, m1 = closedW ? 0.06 : ts; // jamb widths
+    const pb = this.bevel;
+    this.bevel = 0; // crisp wall corners
+    try {
+      // framing: side returns where no wall closes an end, front wall with the opening
+      if (!closed0) b(mat, 0, 0, 0, ts, T, D - tf);
+      if (!closedW) b(mat, W - ts, 0, 0, W, T, D - tf);
+      b(mat, 0, 0, D - tf, m0, T, D);
+      b(mat, W - m1, 0, D - tf, W, T, D);
+      b(mat, m0, HD, D - tf, W - m1, T, D); // header up to the ceiling
+      // inside: a dark lining seen through the door gaps, a shelf and a hanging rail
+      b("frameDark", m0, 0, D - tf - 0.01, W - m1, HD, D - tf);
+      b("cabinet", closed0 ? 0 : ts, 1.72, 0.02, W - (closedW ? 0 : ts), 1.74, D - tf - 0.02);
+      b("chrome", closed0 ? 0 : ts, 1.62, (D - tf) / 2 - 0.012, W - (closedW ? 0 : ts), 1.645, (D - tf) / 2 + 0.012);
+      // casing round the opening, on the room face
+      const cw = 0.06, ct = 0.015;
+      b("frameWhite", m0 - cw, 0, D, m0, HD + cw, D + ct);
+      b("frameWhite", W - m1, 0, D, W - m1 + cw, HD + cw, D + ct);
+      b("frameWhite", m0 - cw, HD, D, W - m1 + cw, HD + cw, D + ct);
+    } finally { this.bevel = pb; }
+    // door leaves in the opening, set back 2.5 cm from the wall face, with slim pulls
+    const ow = W - m0 - m1, n = Math.max(2, Math.round(ow / 0.5)), dw = ow / n;
+    const v0 = D - 0.06, v1 = D - 0.025;
+    for (let i = 0; i < n; i++) b("doorInner", m0 + i * dw + 0.003, 0.012, v0, m0 + (i + 1) * dw - 0.003, HD - 0.004, v1);
+    for (let i = 0; i < n; i += 2) { // pulls meet at each pair's centre line
+      const u = m0 + Math.min(ow - 0.06, (i + 1) * dw);
+      b("chrome", u - 0.045, 0.95, v1, u - 0.03, 1.4, v1 + 0.028);
+      if (i + 1 < n) b("chrome", u + 0.03, 0.95, v1, u + 0.045, 1.4, v1 + 0.028);
     }
   },
 
