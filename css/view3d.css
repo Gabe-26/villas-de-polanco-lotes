@@ -176,7 +176,7 @@
 
 /* views: a segmented control */
 .v3d__views {
-  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 3px;
+  display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 3px;
   padding: 3px;
   border-radius: 13px;
   background: light-dark(#f1ebdf, #173640);
@@ -368,3 +368,32 @@
   border-radius: 50%; background: rgb(255 255 255 / 0.9); box-shadow: 0 2px 8px rgb(0 0 0 / 0.25);
 }
 .v3d.is-walk .v3d__stage { touch-action: none; cursor: grab; }
+
+/* Drive mode: speed, steering pads (left) and pedals (right) on touch screens */
+.v3d.is-drive .v3d__stage { cursor: default; }
+.v3d__drive-speed {
+  position: absolute; top: max(14px, env(safe-area-inset-top)); right: 14px; margin: 0;
+  min-width: 92px; padding: 10px 14px; border-radius: 14px; text-align: center;
+  font-weight: 700; font-variant-numeric: tabular-nums; font-size: 1rem;
+  background: var(--panel); color: var(--ink); box-shadow: 0 4px 14px rgb(0 0 0 / 0.18);
+  pointer-events: none;
+}
+.v3d__wheel, .v3d__pedals {
+  position: absolute; bottom: max(22px, env(safe-area-inset-bottom));
+  display: none; gap: 14px; align-items: flex-end;
+}
+.v3d__wheel { left: 18px; }
+.v3d__pedals { right: 18px; }
+@media (pointer: coarse) { .v3d__wheel, .v3d__pedals { display: flex; } }
+.v3d__pedal {
+  display: grid; place-items: center;
+  width: 76px; height: 76px; padding: 0;
+  border-radius: 50%; border: 2px solid rgb(255 255 255 / 0.6);
+  background: rgb(255 255 255 / 0.2); color: #fff;
+  box-shadow: 0 4px 16px rgb(0 0 0 / 0.2);
+  touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+}
+.v3d__pedal .icon { width: 34px; height: 34px; }
+.v3d__pedal--gas { width: 78px; height: 112px; border-radius: 22px; background: rgb(46 125 90 / 0.55); }
+.v3d__pedal--brake { width: 84px; height: 76px; border-radius: 22px; background: rgb(178 54 43 / 0.5); }
+.v3d__pedal.is-down { background: rgb(255 255 255 / 0.55); color: var(--ink); transform: scale(0.96); }

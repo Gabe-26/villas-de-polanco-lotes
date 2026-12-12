@@ -41,6 +41,11 @@ const ICON = {
   camera: ["M4 8h3l2-3h6l2 3h3v11H4z", "M12 10a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7z"],
   walk: ["M13.5 4.5a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0z", "M10 20.5l1.6-6.2-1.8-2.1.9-4.2 3.6 2.3 2.2.9", "M10.7 8 8 10.2v3", "M11.6 14.3l2.6 2 .9 4.2"],
   door: ["M6 20V4h9v16", "M15 6l3 1v13", "M4 20h16", "M12.5 12.5v.5"],
+  car: ["M4 16.5v-3.2l1.8-4.6a1.6 1.6 0 0 1 1.5-1h9.4a1.6 1.6 0 0 1 1.5 1l1.8 4.6v3.2z", "M4.6 12.5h14.8", "M6 16.5v2M18 16.5v2", "M7.5 14.5h1.5M15 14.5h1.5"],
+  left: "M15 5 8 12l7 7",
+  right: "m9 5 7 7-7 7",
+  gas: ["M8 4h8v16H8z", "M10 8h4M10 11h4M10 14h4"],
+  brake: ["M5 9h14v8H5z", "M7.5 12h9M7.5 14.5h9"],
 };
 
 function h(tag, attrs = {}, ...kids) {
@@ -100,7 +105,9 @@ export function createView3D({ site, onRequestClose, onUnsupported, onInterest, 
       svg("0 0 24 24", ICON[v], "icon"), h("span", {}))]));
   const walkBtn = h("button", { type: "button", class: "v3d__view", "data-view": "walk", "aria-pressed": "false" },
     svg("0 0 24 24", ICON.walk, "icon"), h("span", {}));
-  const views = h("div", { class: "v3d__views", role: "group" }, ...Object.values(viewBtns), walkBtn);
+  const driveBtn = h("button", { type: "button", class: "v3d__view", "data-view": "drive", "aria-pressed": "false" },
+    svg("0 0 24 24", ICON.car, "icon"), h("span", {}));
+  const views = h("div", { class: "v3d__views", role: "group" }, ...Object.values(viewBtns), walkBtn, driveBtn);
   // first-person walk HUD: exit, hint, joystick (touch), door button, photo
   const walkExit = h("button", { type: "button", class: "btn v3d__walk-exit" }, svg("0 0 24 24", ICON.back, "icon"), h("span", {}));
   const walkHint = h("p", { class: "v3d__walk-hint" });
@@ -109,6 +116,15 @@ export function createView3D({ site, onRequestClose, onUnsupported, onInterest, 
   const walkDoor = h("button", { type: "button", class: "btn btn--primary v3d__walk-door", hidden: true }, svg("0 0 24 24", ICON.door, "icon"), h("span", {}));
   const walkPhoto = h("button", { type: "button", class: "btn v3d__walk-photo" }, svg("0 0 24 24", ICON.camera, "icon"));
   const walkHud = h("div", { class: "v3d__walk", hidden: true }, walkExit, walkHint, stick, walkDoor, walkPhoto);
+  // drive HUD: get out, hint, speed, and on touch screens a wheel (left) and pedals (right)
+  const driveExit = h("button", { type: "button", class: "btn v3d__walk-exit" }, svg("0 0 24 24", ICON.back, "icon"), h("span", {}));
+  const driveHint = h("p", { class: "v3d__walk-hint" });
+  const driveSpeed = h("p", { class: "v3d__drive-speed", "aria-live": "off" });
+  const pad = (k, cls) => h("button", { type: "button", class: `v3d__pedal ${cls}`, "data-pad": k }, svg("0 0 24 24", ICON[k], "icon"));
+  const padLeft = pad("left", "v3d__pedal--left"), padRight = pad("right", "v3d__pedal--right");
+  const padGas = pad("gas", "v3d__pedal--gas"), padBrake = pad("brake", "v3d__pedal--brake");
+  const driveHud = h("div", { class: "v3d__walk v3d__drive", hidden: true }, driveExit, driveHint, driveSpeed,
+    h("div", { class: "v3d__wheel" }, padLeft, padRight), h("div", { class: "v3d__pedals" }, padBrake, padGas));
   const disclaimer = h("p", { class: "v3d__disclaimer" });
   // facts for the chosen design on THIS lot, and the lead naming lot + design
   const statsTitle = h("h3", { class: "v3d__stats-title", id: "v3d-stats-title" });
@@ -140,7 +156,7 @@ export function createView3D({ site, onRequestClose, onUnsupported, onInterest, 
   const floorBtns = [0, 1].map((f) => h("button", { type: "button", class: "v3d__floor", "data-floor": String(f), "aria-pressed": String(f === 0) }));
   const floors = h("div", { class: "v3d__floors", role: "group", hidden: true }, ...floorBtns);
   const root = h("section", { id: "v3d", class: "v3d", hidden: true, "aria-labelledby": "v3d-title", tabindex: "-1" },
-    stage, bar, floors, dock, hint, loader, walkHud, photoPane);
+    stage, bar, floors, dock, hint, loader, walkHud, driveHud, photoPane);
   // Mounted beside .app (not inside it) so the whole map UI can be made inert while open.
   const app = document.querySelector(".app");
   app.after(root);
@@ -170,6 +186,13 @@ export function createView3D({ site, onRequestClose, onUnsupported, onInterest, 
     walkExit.lastChild.textContent = t("walkExit");
     walkHint.textContent = t(window.matchMedia("(pointer: coarse)").matches ? "walkHintTouch" : "walkHintKeys");
     walkPhoto.setAttribute("aria-label", t("btnPhoto"));
+    driveBtn.lastChild.textContent = t("viewDrive");
+    driveExit.lastChild.textContent = t("driveExit");
+    driveHint.textContent = t(window.matchMedia("(pointer: coarse)").matches ? "driveHintTouch" : "driveHintKeys");
+    for (const [b, k] of [[padLeft, "driveLeft"], [padRight, "driveRight"], [padGas, "driveGas"], [padBrake, "driveBrake"]]) {
+      b.setAttribute("aria-label", t(k));
+      b.title = t(k);
+    }
     walkPhoto.title = t("btnPhoto");
     photoHint.textContent = t("photoHint");
     photoStop.textContent = t("photoStop");
@@ -366,6 +389,7 @@ export function createView3D({ site, onRequestClose, onUnsupported, onInterest, 
   function exit() {
     if (root.hidden) return;
     if (walking) endWalkUi();
+    if (driving) endDriveUi();
     root.hidden = true;
     root.classList.remove("show-hint", "is-lost");
     document.body.classList.remove("in-3d");
@@ -447,6 +471,7 @@ export function createView3D({ site, onRequestClose, onUnsupported, onInterest, 
     e.stopPropagation();
     if (!photoPane.hidden) endPhoto();
     else if (walking) stopWalkMode();
+    else if (driving) stopDriveMode();
     else onRequestClose();
   });
 
@@ -516,7 +541,7 @@ export function createView3D({ site, onRequestClose, onUnsupported, onInterest, 
     walkDoor.lastChild.textContent = t(st.open ? "doorClose" : "doorOpen");
   }
   async function startWalkMode() {
-    if (!scene || walking || job) return;
+    if (!scene || walking || driving || job) return;
     if (!(await scene.startWalk())) return;
     walking = true;
     cutaway = false;
@@ -607,6 +632,92 @@ export function createView3D({ site, onRequestClose, onUnsupported, onInterest, 
   };
   stick.addEventListener("pointerup", stickEnd);
   stick.addEventListener("pointercancel", stickEnd);
+  // ------------------------------------------------------------------ drive
+  let driving = false, drivePoll = 0;
+  const dkeys = new Set();
+  const held = { left: 0, right: 0, gas: 0, brake: 0 }; // touch pads: number of fingers on each
+  function sendDrive() {
+    if (!scene) return;
+    const k = (...c) => (c.some((x) => dkeys.has(x)) ? 1 : 0);
+    const gas = Math.max(k("KeyW", "ArrowUp"), held.gas ? 1 : 0);
+    const back = Math.max(k("KeyS", "ArrowDown"), held.brake ? 1 : 0);
+    const left = Math.max(k("KeyA", "ArrowLeft"), held.left ? 1 : 0);
+    const right = Math.max(k("KeyD", "ArrowRight"), held.right ? 1 : 0);
+    scene.driveInput({ throttle: gas - back, steer: left - right, brake: dkeys.has("Space") });
+  }
+  function updateSpeed() {
+    if (!scene || !driving) return;
+    const st = scene.driveState();
+    driveSpeed.textContent = `${Math.round(st.kmh)} km/h${st.reverse ? " · R" : ""}`;
+  }
+  async function startDriveMode() {
+    if (!scene || driving || job) return;
+    if (walking) stopWalkMode();
+    if (!(await scene.startDrive())) return;
+    driving = true;
+    cutaway = false;
+    root.classList.add("is-walk", "is-drive");
+    driveBtn.setAttribute("aria-pressed", "true");
+    driveHud.hidden = false;
+    syncControls();
+    updateSpeed();
+    drivePoll = setInterval(updateSpeed, 250);
+    driveExit.focus({ preventScroll: true });
+  }
+  function endDriveUi() {
+    driving = false;
+    clearInterval(drivePoll);
+    dkeys.clear();
+    for (const k of Object.keys(held)) held[k] = 0;
+    for (const b of [padLeft, padRight, padGas, padBrake]) b.classList.remove("is-down");
+    root.classList.remove("is-walk", "is-drive");
+    driveBtn.setAttribute("aria-pressed", "false");
+    driveHud.hidden = true;
+  }
+  function stopDriveMode() {
+    if (!driving) return;
+    endDriveUi();
+    if (scene) scene.stopDrive();
+    view = "orbit";
+    syncControls();
+    driveBtn.focus({ preventScroll: true });
+  }
+  driveBtn.addEventListener("click", startDriveMode);
+  driveExit.addEventListener("click", stopDriveMode);
+  window.addEventListener("keydown", (e) => {
+    if (!driving || !photoPane.hidden) return;
+    if (["KeyW", "KeyA", "KeyS", "KeyD", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Space"].includes(e.code)) {
+      e.preventDefault(); dkeys.add(e.code); sendDrive();
+    }
+  });
+  window.addEventListener("keyup", (e) => { if (dkeys.delete(e.code)) sendDrive(); });
+  window.addEventListener("blur", () => { if (dkeys.size) { dkeys.clear(); sendDrive(); } });
+  // touch pads: hold to press; each pad follows its own finger, so gas and steering work together
+  for (const b of [padLeft, padRight, padGas, padBrake]) {
+    const k = b.dataset.pad;
+    const pointers = new Set();
+    const down = (e) => {
+      if (!driving) return;
+      e.preventDefault();
+      pointers.add(e.pointerId);
+      try { b.setPointerCapture(e.pointerId); } catch { /* already released */ }
+      held[k] = pointers.size;
+      b.classList.add("is-down");
+      sendDrive();
+    };
+    const up = (e) => {
+      if (!pointers.delete(e.pointerId)) return;
+      held[k] = pointers.size;
+      if (!pointers.size) b.classList.remove("is-down");
+      sendDrive();
+    };
+    b.addEventListener("pointerdown", down);
+    b.addEventListener("pointerup", up);
+    b.addEventListener("pointercancel", up);
+    b.addEventListener("lostpointercapture", up);
+    b.addEventListener("contextmenu", (e) => e.preventDefault());
+  }
+
   photoStop.addEventListener("click", () => { if (job) job.stop(); });
   photoBack.addEventListener("click", endPhoto);
 
