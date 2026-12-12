@@ -277,4 +277,15 @@ test("drive: the car starts on the street, moves forward, stays on the street an
   assert(!s.driving && s.view === "orbit", "back to orbit");
 });
 
+test("people: a crowd stands on the sidewalks around the lot, and walks", async () => {
+  const s = getScene();
+  s.open(site.lots.find((l) => l.id === "a-12"), "brisa");
+  const life = s.debug.life;
+  assert(life && life.stats().people >= 10, `people: ${life && life.stats().people}`);
+  const before = life.people.map((p) => (p.r ? [p.x, p.y] : null));
+  for (let i = 0; i < 120; i++) life.update(1 / 60, s.debug.camera, null);
+  const moved = life.people.filter((p, i) => p.r && before[i] && Math.hypot(p.x - before[i][0], p.y - before[i][1]) > 0.5).length;
+  assert(moved >= 5, `walking: ${moved}`);
+});
+
 await run([]);
