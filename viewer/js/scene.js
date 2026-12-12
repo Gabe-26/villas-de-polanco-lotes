@@ -9,6 +9,8 @@
 // houses-build.js) and placed with scene-env.frameMatrix.
 //
 // Rendering is on demand: the loop runs only while the camera moves or something animates.
+// The people on the sidewalks keep a light loop going (about 30 frames a second when idle)
+// unless the system asks for reduced motion.
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
@@ -21,6 +23,8 @@ import { DESIGNS, fitDesign, buildHouse, disposeHouse, materialKit, POOL_DEPTH }
 import { sunPosition, frontageFrame, toLocal, toWorld, centroid } from "./geo.js";
 import { makeTextures } from "./textures.js";
 import { webglAvailable } from "./webgl.js";
+import { roadMap } from "./drive.js";
+import { createLife } from "./life.js";
 import {
   ENV_MATS, buildEnvironment, buildGarden, makeSky, paintSky, skyPalette, frameMatrix, rectInside, disposeTree,
 } from "./scene-env.js";
@@ -151,6 +155,8 @@ export function createScene(container, site, opts = {}) {
   // walk-through state (declared early: resize() reads it during setup)
   let walker = null, walkRaf = 0, walkLast = 0, walkDirty = false;
   const walkSaved = {};
+  // the neighbourhood's own movement (people), drawn about 30 times a second when idle
+  let lifeRaf = 0, lifeLast = 0, lifeAcc = 0;
   // drive mode state
   let driver = null, driveRaf = 0, driveLast = 0, driveDirty = false;
   const driveSaved = {};
@@ -509,6 +515,10 @@ export function createScene(container, site, opts = {}) {
     // phones and low-memory devices: fewer detailed neighbours, and only the far blocks' cost
     S.env = buildEnvironment(THREE, S.kit, site, lot, { light: tier === "lite" || mobile });
     scene.add(S.env.group);
+    // people on the sidewalks (and the streets' map the car drives on)
+    S.env.roadMap = roadMap(S.env.roads, { highway: S.env.highway, lamps: S.env.lamps });
+    S.life = createLife(THREE, S.env.roadMap, S.env.roads, { people: tier === "lite" || mobile ? 18 : 34, centre: S.centre });
+    S.env.group.add(S.life.group);
     S.sky = makeSky(THREE, S.kit);
     if (real) {
       S.sky.visible = false;
@@ -538,6 +548,7 @@ export function createScene(container, site, opts = {}) {
       controls.update();
     }
     kick();
+    lifeLoop();
     return chosen;
   }
 
@@ -739,6 +750,27 @@ export function createScene(container, site, opts = {}) {
     return { door: !!d, open: d ? walker.isOpen(d) : false };
   }
 
+  // ---------------------------------------------------------------- life
+  function lifeLoop() {
+    if (lifeRaf || !animate) return;
+    lifeLast = performance.now();
+    const step = (now) => {
+      lifeRaf = 0;
+      if (!S.life || !S.lot || S.photo || lost || !alive) return;
+      const dt = Math.min(0.1, (now - lifeLast) / 1000);
+      lifeLast = now;
+      S.life.update(dt, camera, driver);
+      if (walker) walkDirty = true;
+      else if (driver) driveDirty = true;
+      else {
+        lifeAcc += dt;
+        if (lifeAcc >= 1 / 30) { lifeAcc = 0; if (!raf) renderNow(); }
+      }
+      lifeRaf = requestAnimationFrame(step);
+    };
+    lifeRaf = requestAnimationFrame(step);
+  }
+
   // ---------------------------------------------------------------- drive
   // His own car on the street in front of the lot, with a chase camera.
   const chase = { pos: new THREE.Vector3(), look: new THREE.Vector3(), tPos: new THREE.Vector3(), tLook: new THREE.Vector3(), fwd: new THREE.Vector3() };
@@ -786,6 +818,7 @@ export function createScene(container, site, opts = {}) {
     controls.enabled = false;
     driveSaved.pose = currentPose();
     driver = createCar(THREE, S.kit, S.env.roadMap, start);
+    if (S.life) driver.obstacle = S.life.blocks; // stops for people (and, later, traffic)
     scene.add(driver.object);
     walkCamera();
     camera.near = 0.1;
@@ -867,6 +900,7 @@ export function createScene(container, site, opts = {}) {
   function endPhoto() {
     if (!S.photo) return;
     S.photo = false;
+    lifeLoop();
     if (walker) {
       walkDirty = true;
       walkLoop();
@@ -894,6 +928,9 @@ export function createScene(container, site, opts = {}) {
     anims.clear();
     controls.enabled = true;
     clearHouse();
+    if (lifeRaf) cancelAnimationFrame(lifeRaf);
+    lifeRaf = 0;
+    if (S.life) { S.life.dispose(); S.life = null; }
     if (S.env) { S.env.dispose(); S.env = null; }
     if (S.sky) { disposeTree(S.sky); S.sky = null; }
     if (S.envRT) { S.envRT.dispose(); S.envRT = null; }
@@ -961,6 +998,7 @@ export function createScene(container, site, opts = {}) {
       },
       get fits() { return S.fits; },
       get car() { return driver; },
+      get life() { return S.life; },
       /** Step the drive by hand (tests, background tabs): returns the car state. */
       driveStep(dt = 1 / 60, n = 1) {
         if (!driver) return null;
