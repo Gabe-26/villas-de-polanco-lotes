@@ -1,10 +1,10 @@
 // Surroundings of the chosen lot: ground, sky, hills, lots, streets, neighbours,
 // vegetation, and the garden of the chosen lot. Site metres (E, N) map to three.js as
 // x = E, z = −N, y = up (see scene.js).
-import { pointInPolygon, distToPolygon, distToSegment, toLocal, toWorld, frontageFrame, centroid } from "./geo.js";
-import { fitDesign } from "./houses.js";
+import { pointInPolygon, distToSegment, toLocal, toWorld, centroid } from "./geo.js";
 import { Builder, polyGeo, mergeGeometries } from "./houses-build.js";
 import { palmParts, treeParts, shrubParts } from "./foliage.js";
+import { buildTown } from "./town.js";
 
 export const ENV_MATS = {
   field: { color: 0xf2f0e2, map: "field", roughness: 1 },
@@ -23,6 +23,8 @@ export const ENV_MATS = {
   foliage: { color: 0xffffff, roughness: 0.85, vertexColors: true, side: 2 },
   hills: { color: 0xffffff, roughness: 1, vertexColors: true, side: 2 },
   sky: { color: 0xffffff, vertexColors: true, basic: true, side: 1, fog: false, depthWrite: false },
+  // the neighbourhood's empty shells: tinted glass you can't see through
+  shellGlass: { color: 0x2b3a41, roughness: 0.12, metalness: 0.35, envMapIntensity: 1.3 },
 };
 
 // --- small utilities ---------------------------------------------------------------
@@ -303,13 +305,19 @@ export function buildEnvironment(THREE, kit, site, lot) {
   const group = new THREE.Group();
   group.name = "environment";
   const C = centroid(lot.polygon);
-  const R = 170; // detail radius (m); beyond it fog and the plain ground take over
+  // The whole subdivision is built (streets, lots, houses), so you can drive anywhere in
+  // it. Trees thin out past NEAR_R from the lot; fog hides the far edge.
+  const [bx0, by0, bx1, by1] = site.meta.bbox;
+  const SC = [(bx0 + bx1) / 2, (by0 + by1) / 2]; // site centre
+  const siteR = Math.hypot(bx1 - bx0, by1 - by0) / 2;
+  const R = Math.max(...[[bx0, by0], [bx0, by1], [bx1, by0], [bx1, by1]].map((p) => Math.hypot(p[0] - C[0], p[1] - C[1]))) + 10;
+  const NEAR_R = 170;
   const near = (poly, r = R) => bboxDist(C, poly) < r;
 
   // ground
-  const ground = new THREE.CircleGeometry(950, 48);
+  const ground = new THREE.CircleGeometry(siteR + 650, 64);
   ground.rotateX(-Math.PI / 2);
-  ground.translate(C[0], 0, -C[1]);
+  ground.translate(SC[0], 0, -SC[1]);
   const gu = ground.attributes.uv, gp = ground.attributes.position;
   for (let i = 0; i < gu.count; i++) gu.setXY(i, gp.getX(i), -gp.getZ(i));
   const gm = new THREE.Mesh(ground, kit.get("field"));
@@ -317,7 +325,7 @@ export function buildEnvironment(THREE, kit, site, lot) {
   group.add(gm);
 
   // distant low hills (fade into the fog)
-  group.add(hills(THREE, kit, C));
+  group.add(hills(THREE, kit, SC, siteR + 150));
 
   // green areas, social, protection zones, creeks, highway
   const flats = { park: [], wild: [], creek: [], asphalt: [] };
@@ -359,28 +367,36 @@ export function buildEnvironment(THREE, kit, site, lot) {
   const st = streets(THREE, kit, site, C, R + 60);
   group.add(st.group);
 
-  // neighbours: white massing houses + a tree in most back gardens
+  // neighbours: one of the three designs on every other lot, as empty shells, plus a
+  // tree in most back gardens
   const trees = [], palms = [], shrubs = [];
-  const nb = neighbours(THREE, kit, site, lot, C, trees);
-  if (nb) group.add(nb);
+  const tr = rng(Math.floor(hash01(lot.id, 17) * 1e9) + 3);
+  const town = buildTown(THREE, kit, site, lot, { tree: (p, s) => tree(p, s, tr) });
+  group.add(town.group);
 
   // vegetation in protection zones and parks
   const r = rng(Math.floor(hash01(lot.id) * 1e9));
-  const scatter = (poly, spacing, into, scale) => {
+  // dense near the lot (r < NEAR_R), sparse beyond; each band has its own cap
+  const scatter = (poly, spacing, into, scale, r0, r1, cap) => {
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
     for (const [x, y] of poly) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
-    x0 = Math.max(x0, C[0] - R); x1 = Math.min(x1, C[0] + R); y0 = Math.max(y0, C[1] - R); y1 = Math.min(y1, C[1] + R);
+    x0 = Math.max(x0, C[0] - r1); x1 = Math.min(x1, C[0] + r1); y0 = Math.max(y0, C[1] - r1); y1 = Math.min(y1, C[1] + r1);
     for (let x = x0; x < x1; x += spacing) {
       for (let y = y0; y < y1; y += spacing) {
         const p = [x + (r() - 0.5) * spacing * 0.9, y + (r() - 0.5) * spacing * 0.9];
-        if (Math.hypot(p[0] - C[0], p[1] - C[1]) > R || !pointInPolygon(p, poly)) continue;
-        if (into.length > 700) return;
+        const d = Math.hypot(p[0] - C[0], p[1] - C[1]);
+        if (d > r1 || d < r0 || !pointInPolygon(p, poly)) continue;
+        if (into.length > cap) return;
         into.push(tree(p, scale * (0.75 + r() * 0.6), r));
       }
     }
   };
-  for (const z of site.zones) if (near(z.polygon)) scatter(z.polygon, 6.5, trees, 1.15);
-  for (const g of site.green) if (near(g.polygon)) scatter(g.polygon, 16, trees, 1.0);
+  const nTown = trees.length;
+  for (const z of site.zones) if (near(z.polygon, NEAR_R)) scatter(z.polygon, 6.5, trees, 1.15, 0, NEAR_R, nTown + 700);
+  for (const g of site.green) if (near(g.polygon, NEAR_R)) scatter(g.polygon, 16, trees, 1.0, 0, NEAR_R, nTown + 760);
+  const nNear = trees.length;
+  for (const z of site.zones) scatter(z.polygon, 15, trees, 1.15, NEAR_R, R, nNear + 650);
+  for (const g of site.green) scatter(g.polygon, 22, trees, 1.0, NEAR_R, R, nNear + 750);
   for (const p of st.palms) palms.push(p);
 
   // street lamps along the lot's own street
@@ -406,7 +422,9 @@ export function buildEnvironment(THREE, kit, site, lot) {
     group,
     centre: C,
     streetWidth: fr ? fr.s.width : 11,
-    dispose() { disposeTree(group); },
+    town,
+    roads: st.roads,
+    dispose() { town.dispose(); disposeTree(group); },
   };
 }
 
@@ -425,9 +443,9 @@ function outline(THREE, poly, y, out, w = 0.14) {
   }
 }
 
-function hills(THREE, kit, C) {
+function hills(THREE, kit, C, r0 = 520) {
   // A low ring of hills well inside the fog: soft silhouettes on the horizon, never terrain.
-  const segs = 120, rings = 8, r0 = 520, r1 = 940;
+  const segs = 120, rings = 8, r1 = r0 + 420;
   const pos = [], col = [];
   const h = (a, t) => {
     const n = Math.sin(a * 3 + 1.3) * 0.5 + Math.sin(a * 7 + 0.4) * 0.3 + Math.sin(a * 13 + 2.1) * 0.2;
@@ -574,52 +592,6 @@ function streets(THREE, kit, site, C, R) {
     if (m) group.add(m);
   }
   return { group, palms, lamps, roads, at };
-}
-
-// --- neighbours ------------------------------------------------------------------------
-
-function neighbours(THREE, kit, site, lot, C, trees) {
-  const parts = [];
-  for (const l of site.lots) {
-    if (l.id === lot.id || l.kind !== "residential") continue;
-    if (distToPolygon(C, l.polygon) > 45) continue;
-    const frame = frontageFrame(l);
-    const r = rng(Math.floor(hash01(l.id, 7) * 1e9) + 1);
-    let w = Math.min(14, Math.max(8, frame.width - 4 - r() * 4));
-    let d = 8 + r() * 4;
-    let fit = null;
-    for (let k = 0; k < 4 && !(fit && fit.ok); k++) {
-      fit = fitDesign(l, { footprint: { w, d } });
-      if (!fit.ok) { w *= 0.85; d *= 0.85; }
-    }
-    if (!fit.ok || w < 6) continue;
-    const storeys = r() < 0.3 ? 2 : 1;
-    const H = storeys === 2 ? 5.9 : 3.0;
-    const B = new Builder(THREE, kit, {});
-    B.box("massWall", 0, 0, 0, w, H, d);
-    // a recessed porch on some houses breaks the box
-    if (r() < 0.6) B.box("massWall", w * 0.15, 0, -1.6, w * 0.45, 0.25, 0);
-    const pitch = ((18 + r() * 8) * Math.PI) / 180, ov = 0.5;
-    B.hipRoof(-ov, -ov, w + ov, d + ov, H + 0.1, pitch, { layer: "main", mat: "massRoof", cap: null, soffit: false });
-    parts.push(...B.take(frameMatrix(THREE, frame, fit.offset[0], fit.offset[1], 0.12)));
-    // a tree in the back garden when there is room
-    const local = l.polygon.map((p) => toLocal(frame, p));
-    const tx = fit.offset[0] + w * (r() < 0.5 ? 0.15 : 0.85), ty = fit.offset[1] + d + 3.2;
-    if (rectInside(local, tx - 1.5, ty - 1.5, tx + 1.5, ty + 1.5)) {
-      const p = toWorld(frame, [tx, ty]);
-      trees.push(tree(p, 0.7 + r() * 0.35, r));
-    }
-  }
-  if (!parts.length) return null;
-  const by = new Map();
-  for (const p of parts) { if (!by.has(p.mat)) by.set(p.mat, []); by.get(p.mat).push(p.geometry); }
-  const g = new THREE.Group();
-  g.name = "neighbours";
-  for (const [mat, geoms] of by) {
-    const m = meshFrom(THREE, kit, geoms, mat, { cast: true });
-    g.add(m);
-  }
-  return g;
 }
 
 // --- garden of the chosen lot ------------------------------------------------------------

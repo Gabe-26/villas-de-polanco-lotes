@@ -1,5 +1,6 @@
 // Illustrative house designs and lot fitting. Task 5 adds the 3D builders.
 import { frontageFrame, insideGrid } from "./geo.js";
+export { insideGrid };
 
 /** Setbacks in metres from the street line, side boundaries and rear boundary. */
 export const SETBACKS = { front: 5.0, side: 1.5, rear: 3.0 };
@@ -80,15 +81,16 @@ export function designStats(lot, design) {
  * ([x − side, x + w + side] × [y − front, y + d + rear]) must lie inside the lot.
  * Chooses the placement nearest the street, centred laterally.
  * offset = the footprint's minimum corner in the lot's frontage frame (x along, y inward).
+ * opts.frame / opts.grid: a precomputed frontageFrame(lot) and insideGrid(lot, frame, cell).
  */
-export function fitDesign(lot, design) {
-  const frame = frontageFrame(lot);
+export function fitDesign(lot, design, opts = {}) {
+  const frame = opts.frame || frontageFrame(lot);
   const { w, d } = design.footprint;
   const W = w + 2 * SETBACKS.side;
   const D = d + SETBACKS.front + SETBACKS.rear;
   if (W > frame.width + 1e-6 || D > frame.depth + 1e-6) return { ok: false, frame, offset: null };
 
-  const g = insideGrid(lot, frame);
+  const g = opts.grid || insideGrid(lot, frame); // a caller fitting several designs can share one grid
   const kw = Math.ceil(W / g.h - 1e-6);
   const kd = Math.ceil(D / g.h - 1e-6);
   if (kw > g.nx || kd > g.ny) return { ok: false, frame, offset: null };

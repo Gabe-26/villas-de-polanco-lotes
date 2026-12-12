@@ -172,6 +172,7 @@ export function createScene(container, site, opts = {}) {
   }
   function renderNow() {
     if (S.photo) return; // a photo render owns the canvas
+    if (S.env && S.env.town) S.env.town.update(camera); // near houses get full detail
     if (composer) composer.render();
     else renderer.render(scene, camera);
     updateLabels();
